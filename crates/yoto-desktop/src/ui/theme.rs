@@ -8,7 +8,7 @@ use gpui_kit::component::{
     Size, ThemeConfig,
     button::{ButtonCustomVariant, ButtonRounded},
 };
-use std::{borrow::Cow, rc::Rc, sync::LazyLock};
+use std::{borrow::Cow, rc::Rc};
 
 /// Rounded display face for titles (SIL Open Font License, embedded).
 pub const HEADING_FONT: &str = "Fredoka";
@@ -257,26 +257,6 @@ pub fn install(cx: &mut App) {
     }
     let config: ThemeConfig = serde_json::from_value(config).expect("Pastel theme is valid");
     gpui_kit::component::Theme::update(cx, |theme| theme.apply_config(&Rc::new(config)));
-}
-
-/// The app icon artwork, shared with the bundle icons and the website.
-const LOGO_SVG: &str = include_str!("../../../../assets/branding/app-icon.svg");
-/// Intrinsic size the logo is rasterised at. GPUI renders an SVG image once,
-/// at its own `width`/`height` times two, then lets the GPU scale it: left at
-/// 1024, that is a 2048 px texture shrunk to a few dozen pixels, which costs
-/// memory and comes out aliased. 75 gives a 150 px raster, enough for the
-/// sidebar logo on a Retina display.
-const LOGO_RASTER: &str = r#"width="75" height="75""#;
-
-fn logo_svg() -> String {
-    LOGO_SVG.replacen(r#"width="1024" height="1024""#, LOGO_RASTER, 1)
-}
-
-/// The application icon, rasterised from the SVG once.
-pub fn logo(size: f32) -> Img {
-    static LOGO: LazyLock<Arc<Image>> =
-        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, logo_svg().into_bytes())));
-    img(LOGO.clone()).size(px(size)).flex_shrink_0()
 }
 
 /// Flat « step » under raised surfaces and buttons: `0 <y>px 0 <color>`.
@@ -958,7 +938,12 @@ mod tests {
     /// with resvg, keeping gradients and the card shadows.
     #[core::prelude::v1::test]
     fn logo_svg_renders_in_colour_at_the_raster_size() {
-        let svg = logo_svg();
+        const LOGO_RASTER: &str = r#"width="75" height="75""#;
+        let svg = include_str!("../../../../assets/branding/app-icon.svg").replacen(
+            r#"width="1024" height="1024""#,
+            LOGO_RASTER,
+            1,
+        );
         assert!(
             svg.contains(LOGO_RASTER),
             "app-icon.svg no longer declares width/height 1024"

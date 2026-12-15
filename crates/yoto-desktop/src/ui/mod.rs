@@ -1269,27 +1269,6 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
         Icon,
         button::{ButtonCustomVariant, ButtonRounded},
     };
-    let brand = div()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(6.))
-        .pt(px(16.))
-        .pb(px(18.))
-        .child(theme::logo(40.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(theme::heading(PRODUCT_NAME, 18.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme::c(theme::MUTED_WARM))
-                        .child(tr!("Votre audio. Vos histoires.")),
-                ),
-        );
     let items = Route::ALL.iter().copied().map(|route| {
         let (family, icon) = route_style(route);
         let active = view.route == route;
@@ -1466,12 +1445,11 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .h_full()
         .bg(theme::c(theme::SAND))
         .px(px(16.))
-        .pt(px(8.))
+        .pt(px(24.))
         .pb(px(18.))
         .flex()
         .flex_col()
         .gap(px(6.))
-        .child(brand)
         .children(items)
         .child(div().flex_1())
         .child(account_card)

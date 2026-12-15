@@ -1821,10 +1821,6 @@ msgstr "Audio"
 msgid "Choisissez un profil existant contenant catalogue.db"
 msgstr "Choose an existing profile that contains catalogue.db"
 
-#: src/ui/mod.rs
-msgid "Votre audio. Vos histoires."
-msgstr "Your audio. Your stories."
-
 #: src/ui/mod.rs src/ui/wording.rs
 msgid "Compte"
 msgstr "Account"
