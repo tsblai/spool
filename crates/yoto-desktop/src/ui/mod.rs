@@ -40,6 +40,7 @@ pub struct AppView {
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
     podcast_url: Entity<InputState>,
+    podcast_strip_ads: bool,
     podcast_status: String,
     podcast_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub route: Route,
@@ -189,6 +190,7 @@ impl AppView {
             search_index,
             job_page: None,
             job_offset: 0,
+            podcast_strip_ads: false,
             podcast_url: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml")),
             podcast_status: String::new(),

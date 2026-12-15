@@ -73,3 +73,44 @@ follow dated ones in feed order for newest first and reverse order for oldest
 first. Use direct HTTPS audio enclosures (MP3, AAC, M4A, Ogg, FLAC or WAV).
 Each download is limited to 512 MiB, each RSS page to 32 MiB, and each feed
 to 100 pages. Missing or failed episodes are counted at the end.
+
+### Strip ads with MinusPod
+
+**Strip ads** is off by default. Turn it on before choosing either episode
+order. Spool validates the instance first, then sends audio one episode at
+a time to the configured server. It converts non-MP3 input with FFmpeg and
+imports the processed MP3 into the same library. Episodes that fail processing
+are skipped. Check the import summary and listen to cuts before publishing.
+Detection may miss ads or cut speech you wanted to keep.
+
+The original and processed versions have distinct cache identities. Importing
+in both modes keeps both versions in the library. Spool requests deletion of
+each temporary server episode after processing. Interrupted imports or network
+failures can leave jobs on the server. Check the dedicated feed after an
+interruption. Server logs and backups follow the instance's retention policy.
+
+#### Connect an instance
+
+1. Install [MinusPod](https://minuspod.app/) with authentication, a transcription
+   backend and an ad detection model. Create a dedicated **local** feed with
+   slug `spool` and pass-through disabled. Configure the categories to remove
+   on that feed. Use a dedicated instance since API tokens have broad access.
+2. Create an API token in MinusPod. Put the following JSON in
+   `~/.config/spool/minuspod.json` (or `$XDG_CONFIG_HOME/spool/minuspod.json`).
+   Protect the file with mode 600. Keep it out of the repository.
+
+   ```json
+   {"url":"http://127.0.0.1:18271","token":"mp_REPLACE_WITH_YOUR_TOKEN"}
+   ```
+
+3. Use an HTTPS base URL or a loopback SSH tunnel. For the example above,
+   the server should publish MinusPod on its loopback port 18271. Run
+   `ssh -NT -L 127.0.0.1:18271:127.0.0.1:18271 hostserver` if the tunnel
+   is not already running. The client never follows API redirects.
+4. Reopen Import audio. Without a configuration file the checkbox is disabled.
+   A rejected token, unreachable server or wrong feed stops the import before
+   any episodes are sent.
+
+The offline tests run during installation. To check a live instance, set
+`SPOOL_TEST_AD_MP3` to a disposable synthetic MP3 with a clear sponsor break
+and run `cargo test -p yoto-desktop podcast::minuspod::tests::live_cut -- --ignored --nocapture`.

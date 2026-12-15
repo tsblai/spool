@@ -7,7 +7,7 @@ for tool in /usr/bin/ffmpeg /usr/bin/ffprobe; do
 done
 cargo build --locked -p yoto-desktop
 cargo test --locked -p yoto-infra --test linux
-cargo test --locked -p yoto-desktop podcast::tests
+cargo test --locked -p yoto-desktop podcast::
 target=$(cargo metadata --locked --no-deps --format-version=1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"

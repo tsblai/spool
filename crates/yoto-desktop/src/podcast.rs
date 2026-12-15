@@ -1,4 +1,5 @@
 //! Import RSS enclosures through Spool's normal local media and playlist commands.
+pub(crate) mod minuspod;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use reqwest::Url;
@@ -181,11 +182,18 @@ async fn get(mut url: Url) -> Result<reqwest::Response> {
 }
 async fn download(
     url: Url,
+    out: impl tokio::io::AsyncWrite + Unpin,
+    limit: u64,
+    stop: &AtomicBool,
+) -> Result<Url> {
+    write_response(get(url).await?, out, limit, stop).await
+}
+async fn write_response(
+    mut response: reqwest::Response,
     mut out: impl tokio::io::AsyncWrite + Unpin,
     limit: u64,
     stop: &AtomicBool,
 ) -> Result<Url> {
-    let mut response = get(url).await?;
     let mut bytes = 0;
     while let Some(chunk) = response
         .chunk()
@@ -293,9 +301,16 @@ async fn episode(
     show: &str,
     source: &str,
     e: &Episode,
+    processor: Option<&minuspod::MinusPod>,
     library: &mut HashMap<String, MediaItem>,
     stop: &AtomicBool,
 ) -> Result<MediaItem> {
+    // A processed import must never reuse a raw original or vice versa.
+    let source = if processor.is_some() {
+        format!("minuspod:{}", source.trim())
+    } else {
+        source.to_owned()
+    };
     let key = format!(
         "podcast-{:x}",
         Sha256::digest(format!("{}\0{}", source.trim(), e.id))
@@ -325,6 +340,11 @@ async fn episode(
                 || matches!(&header[..4], b"OggS" | b"fLaC" | b"RIFF"),
             "Unsupported podcast audio format"
         );
+        if let Some(processor) = processor {
+            let mp3 = header.starts_with(b"ID3")
+                || header[0] == 255 && header[1] & 224 == 224 && header[1] & 6 != 0;
+            processor.strip(&path, mp3, stop).await?;
+        }
         tokio::time::timeout(Duration::from_secs(3600), import_file(service, &path)).await??
     };
     if m.title == key {
@@ -347,9 +367,16 @@ pub async fn run(
     service: Arc<Session>,
     source: String,
     newest: bool,
+    strip_ads: bool,
     stop: Arc<AtomicBool>,
     progress: tokio::sync::watch::Sender<String>,
 ) -> Result<String> {
+    let processor = if strip_ads {
+        progress.send_replace("Connecting to MinusPod…".into());
+        Some(minuspod::MinusPod::connect().await?)
+    } else {
+        None
+    };
     let mut page = Some(Url::parse(source.trim()).context("Paste an HTTPS podcast RSS URL")?);
     let mut feed = Feed::default();
     let mut pages = HashSet::new();
@@ -383,8 +410,19 @@ pub async fn run(
             !stop.load(Ordering::Relaxed),
             "Stopped. Imported episodes remain in the library."
         );
-        progress.send_replace(format!("{} / {total} · {}", i + 1, e.title));
-        match episode(&service, &feed.title, &source, &e, &mut library, &stop).await {
+        let stage = if strip_ads { "MinusPod · " } else { "" };
+        progress.send_replace(format!("{stage}{} / {total} · {}", i + 1, e.title));
+        match episode(
+            &service,
+            &feed.title,
+            &source,
+            &e,
+            processor.as_ref(),
+            &mut library,
+            &stop,
+        )
+        .await
+        {
             Ok(m) => items.push(m),
             Err(err) => errors.push(format!("{} — {err}", e.title)),
         }
@@ -393,7 +431,12 @@ pub async fn run(
         !stop.load(Ordering::Relaxed),
         "Stopped. Imported episodes remain in the library."
     );
-    let count = playlists(&service, &feed.title, &items).await?;
+    let playlist_title = if strip_ads {
+        format!("{} · MinusPod", feed.title)
+    } else {
+        feed.title.clone()
+    };
+    let count = playlists(&service, &playlist_title, &items).await?;
     let mut summary = format!(
         "{} · {} episodes · {count} playlists",
         feed.title,
@@ -474,6 +517,7 @@ mod tests {
                 &feed.title,
                 base.as_str(),
                 entry,
+                None,
                 &mut library,
                 &stop,
             )
@@ -486,6 +530,7 @@ mod tests {
                 &feed.title,
                 base.as_str(),
                 entry,
+                None,
                 &mut library,
                 &stop,
             )
