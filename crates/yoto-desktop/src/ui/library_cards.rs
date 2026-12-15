@@ -112,31 +112,46 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     theme::card()
                         .id(element_id("library-card", &key))
                         .w(px(238.))
+                        .min_h(px(188.))
+                        .justify_between()
                         .cursor_pointer()
                         .hover(move |style| style.bg(theme::c(family.soft)))
                         .on_click(cx.listener(move |v, _, _, cx| v.browse(Some(key.clone()), cx)))
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(theme::thumbnail(&card.key, 64., 14.))
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(theme::heading(card.title.clone(), 14.25).w_full())
+                                .when(!card.subtitle.is_empty(), |d| {
+                                    d.child(
+                                        theme::meta(card.subtitle.clone())
+                                            .text_size(px(10.))
+                                            .w_full(),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(4.))
-                                        .child(theme::heading(card.kind, 15.))
-                                        .child(theme::meta(format!(
-                                            "{count} • {}",
-                                            duration_text(seconds)
-                                        ))),
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(theme::heading(card.kind, 11.5))
+                                        .child(
+                                            theme::meta(format!(
+                                                "{count} • {}",
+                                                duration_text(seconds)
+                                            ))
+                                            .text_size(px(10.)),
+                                        ),
                                 ),
                         )
-                        .child(theme::heading(card.title.clone(), 19.).truncate())
-                        .when(!card.subtitle.is_empty(), |d| {
-                            d.child(theme::meta(card.subtitle.clone()).truncate())
-                        })
+                        .child(
+                            div()
+                                .flex()
+                                .justify_center()
+                                .child(theme::thumbnail(&card.key, 72., 16.)),
+                        )
                 })),
         )
         .into_any_element()
