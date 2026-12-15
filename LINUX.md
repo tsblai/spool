@@ -47,7 +47,11 @@ Other users can run `git pull --ff-only && ./scripts/linux-install.sh`.
 Open **Import audio**, paste the public HTTPS RSS feed under **Import a podcast**
 and select **Newest first** or **Oldest first**. Either button starts downloading
 the whole available feed, including linked next pages. Check available disk
-space for large shows. Keep Spool open. Stop leaves completed audio in your
+space for large shows. Spool creates `~/Audio/Podcasts/<show>/` on first use
+and saves playable, unencrypted originals alongside its encrypted library.
+Episode filenames include a short ID to distinguish identical titles. Removing
+an episode from Spool leaves this copy in place. Reimporting restores missing
+copies from the library. Keep Spool open. Stop leaves completed audio in your
 library. Importing the same URL again reuses episodes by GUID (or enclosure
 URL when there is no GUID) and creates fresh local playlists.
 

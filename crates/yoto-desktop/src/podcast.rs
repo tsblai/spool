@@ -288,24 +288,82 @@ async fn playlists(service: &Session, show: &str, items: &[MediaItem]) -> Result
     Ok(lists.len())
 }
 
+fn safe_name(value: &str) -> String {
+    let mut name = String::new();
+    for c in value.trim().trim_matches('.').chars() {
+        if name.len() + c.len_utf8() > 180 {
+            break;
+        }
+        name.push(if c.is_control() || matches!(c, '/' | '\\') {
+            '_'
+        } else {
+            c
+        });
+    }
+    if name.trim().is_empty() {
+        "Untitled".into()
+    } else {
+        name
+    }
+}
+
+async fn audio_extension(path: &std::path::Path) -> Result<&'static str> {
+    let mut h = [0; 12];
+    tokio::fs::File::open(path)
+        .await?
+        .read_exact(&mut h)
+        .await?;
+    Ok(match &h[..4] {
+        b"OggS" => "ogg",
+        b"fLaC" => "flac",
+        b"RIFF" => "wav",
+        _ if &h[4..8] == b"ftyp" => "m4a",
+        _ if h[0] == 255 && h[1] & 246 == 240 => "aac",
+        _ if h.starts_with(b"ID3") || h[0] == 255 && h[1] & 224 == 224 => "mp3",
+        _ => bail!("Unsupported podcast audio format"),
+    })
+}
+
 async fn episode(
     service: &Session,
+    folder: &std::path::Path,
     show: &str,
     source: &str,
     e: &Episode,
     library: &mut HashMap<String, MediaItem>,
     stop: &AtomicBool,
 ) -> Result<MediaItem> {
-    let key = format!(
-        "podcast-{:x}",
+    let digest = format!(
+        "{:x}",
         Sha256::digest(format!("{}\0{}", source.trim(), e.id))
     );
+    let key = format!("podcast-{digest}");
     let name = format!("{key}.audio");
+    let stem = format!("{} [{}]", safe_name(&e.title), &digest[..12]);
+    tokio::fs::create_dir_all(folder)
+        .await
+        .context("Cannot create podcast folder in ~/Audio")?;
+    let tmp = tempfile::tempdir_in(folder)?;
+    let path = tmp.path().join(name.clone());
     let mut m = if let Some(m) = library.remove(&name) {
+        for ext in ["mp3", "aac", "m4a", "ogg", "flac", "wav"] {
+            let existing = folder.join(format!("{stem}.{ext}"));
+            if let Ok(meta) = tokio::fs::symlink_metadata(&existing).await {
+                ensure!(
+                    meta.is_file() && meta.len() == m.info.bytes,
+                    "Existing audio file differs. Move it before retrying."
+                );
+                return Ok(m);
+            }
+        }
+        service
+            .execute(Command::Export {
+                media: m.id,
+                destination: path.clone(),
+            })
+            .await?;
         m
     } else {
-        let tmp = tempfile::tempdir()?;
-        let path = tmp.path().join(name);
         download(
             e.url.clone(),
             tokio::fs::File::create(&path).await?,
@@ -313,18 +371,7 @@ async fn episode(
             stop,
         )
         .await?;
-        let mut header = [0; 12];
-        tokio::fs::File::open(&path)
-            .await?
-            .read_exact(&mut header)
-            .await?;
-        ensure!(
-            header.starts_with(b"ID3")
-                || header[0] == 255 && header[1] & 224 == 224
-                || &header[4..8] == b"ftyp"
-                || matches!(&header[..4], b"OggS" | b"fLaC" | b"RIFF"),
-            "Unsupported podcast audio format"
-        );
+        audio_extension(&path).await?;
         tokio::time::timeout(Duration::from_secs(3600), import_file(service, &path)).await??
     };
     if m.title == key {
@@ -340,6 +387,11 @@ async fn episode(
             .await?;
         m.title = e.title.clone();
     }
+    // Publish the completed file atomically without replacing a user's existing file.
+    let ext = audio_extension(&path).await?;
+    tokio::fs::hard_link(&path, folder.join(format!("{stem}.{ext}")))
+        .await
+        .context("Cannot save podcast in ~/Audio. Check permissions or existing files.")?;
     Ok(m)
 }
 
@@ -366,6 +418,10 @@ pub async fn run(
     feed.order(newest);
     let total = feed.episodes.len();
     ensure!(total > 0, "No podcast audio enclosures found");
+    let folder = std::env::home_dir()
+        .context("No home directory")?
+        .join("Audio/Podcasts")
+        .join(safe_name(&feed.title));
     let mut library: HashMap<_, _> = service
         .snapshot()
         .await?
@@ -384,7 +440,17 @@ pub async fn run(
             "Stopped. Imported episodes remain in the library."
         );
         progress.send_replace(format!("{} / {total} · {}", i + 1, e.title));
-        match episode(&service, &feed.title, &source, &e, &mut library, &stop).await {
+        match episode(
+            &service,
+            &folder,
+            &feed.title,
+            &source,
+            &e,
+            &mut library,
+            &stop,
+        )
+        .await
+        {
             Ok(m) => items.push(m),
             Err(err) => errors.push(format!("{} — {err}", e.title)),
         }
@@ -471,6 +537,7 @@ mod tests {
             let stop = AtomicBool::new(false);
             let m = episode(
                 &service,
+                &dir.path().join("Audio/Podcasts/Test"),
                 &feed.title,
                 base.as_str(),
                 entry,
@@ -483,6 +550,7 @@ mod tests {
             library.insert(name.clone(), m.clone());
             let reused = episode(
                 &service,
+                &dir.path().join("Audio/Podcasts/Test"),
                 &feed.title,
                 base.as_str(),
                 entry,
@@ -528,6 +596,49 @@ mod tests {
                     .await??,
             );
         }
+        let folder = dir.path().join("Audio/Podcasts/Test");
+        let e = Episode {
+            title: "../Episode/one".into(),
+            id: "1".into(),
+            url: Url::parse("https://example.org/episode")?,
+            date: None,
+        };
+        let digest = format!("{:x}", Sha256::digest("source\01"));
+        let key = format!("podcast-{digest}.audio");
+        let saved = folder.join(format!("_Episode_one [{}].mp3", &digest[..12]));
+        for _ in 0..2 {
+            let mut library = HashMap::from([(key.clone(), items[0].clone())]);
+            episode(
+                &service,
+                &folder,
+                "Test",
+                "source",
+                &e,
+                &mut library,
+                &AtomicBool::new(false),
+            )
+            .await?;
+            assert_eq!(
+                std::fs::read(&saved)?,
+                std::fs::read(dir.path().join("Old.audio"))?
+            );
+        }
+        std::fs::write(&saved, b"keep me")?;
+        let mut library = HashMap::from([(key, items[0].clone())]);
+        assert!(
+            episode(
+                &service,
+                &folder,
+                "Test",
+                "source",
+                &e,
+                &mut library,
+                &AtomicBool::new(false)
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&saved)?, b"keep me");
         for name in ["Old", "New"] {
             playlists(&service, name, &items).await?;
             let snapshot = service.snapshot().await?;
