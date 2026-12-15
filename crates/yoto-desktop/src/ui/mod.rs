@@ -39,6 +39,9 @@ pub struct AppView {
     pub job_page: Option<Arc<Vec<Job>>>,
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
+    podcast_url: Entity<InputState>,
+    podcast_status: String,
+    podcast_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub route: Route,
     pub selected_media: Option<MediaId>,
     pub selected_media_set: std::collections::BTreeSet<MediaId>,
@@ -186,6 +189,10 @@ impl AppView {
             search_index,
             job_page: None,
             job_offset: 0,
+            podcast_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml")),
+            podcast_status: String::new(),
+            podcast_stop: None,
             receipt_card: cx
                 .new(|cx| InputState::new(window, cx).placeholder(tr!("Identifiant de la carte"))),
             route: Route::Library,

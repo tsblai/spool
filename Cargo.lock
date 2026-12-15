@@ -9488,14 +9488,18 @@ name = "yoto-desktop"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures",
  "gpui-kit",
  "image",
  "rand 0.8.8",
  "reqwest",
  "rfd",
+ "roxmltree 0.21.1",
  "serde_json",
+ "sha2 0.10.9",
  "sys-locale",
+ "tempfile",
  "tokio",
  "winresource",
  "yoto-domain",

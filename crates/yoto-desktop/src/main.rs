@@ -4,6 +4,7 @@ gpui_kit::actions!(yoto, [Quit]);
 mod i18n;
 mod diagnostics;
 mod image_http;
+mod podcast;
 mod ui;
 use gpui_kit::*;
 use std::sync::Arc;
@@ -116,6 +117,8 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
             let (window, view) = gpui_kit::open_window(
                 WindowOptions {
+                    #[cfg(target_os = "linux")]
+                    app_id: Some("spool".into()),
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(980.), px(640.))),
                     titlebar: Some(TitlebarOptions {

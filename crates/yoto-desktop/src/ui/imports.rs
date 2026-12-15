@@ -79,7 +79,9 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
             tr!("Importer de l’audio"),
             tr!("Depuis un fichier de votre ordinateur."),
         ))
-        .child(drop_zone);
+        .child(drop_zone)
+        .child(view.podcast_panel(cx))
+        .child(view.podcast_lists(cx));
     div()
         .size_full()
         .flex()
@@ -780,5 +782,175 @@ mod tests {
             JobState::Queued,
         );
         assert_eq!(job_title(&local, &snapshot), "berceuse.mp3");
+    }
+}
+impl AppView {
+    fn podcast_lists(&self, cx: &mut Context<Self>) -> Div {
+        let mut lists = div().flex().flex_col().gap(px(10.));
+        let ids:std::collections::HashSet<_>=self.snapshot.media.iter().filter(|m|matches!(&m.provenance,Provenance::LocalFile{name} if name.starts_with("podcast-")&&name.ends_with(".audio"))).map(|m|m.id).collect();
+        for playlist in &self.snapshot.playlists {
+            if !matches!(playlist.origin, DraftOrigin::New)
+                || !playlist
+                    .chapters
+                    .iter()
+                    .flat_map(|c| &c.tracks)
+                    .any(|t| matches!(t.media,TrackMedia::Local{media,..} if ids.contains(&media)))
+            {
+                continue;
+            }
+            let id = playlist.id;
+            let mut row = theme::inset()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(theme::heading(playlist.title.clone(), 16.))
+                .child(theme::note(
+                    playlist
+                        .chapters
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| format!("{}. {}", i + 1, c.title))
+                        .collect::<Vec<_>>()
+                        .join("  ·  "),
+                ));
+            if let Some(account) = self.snapshot.active_account.clone() {
+                if self
+                    .snapshot
+                    .bindings
+                    .iter()
+                    .any(|b| b.playlist == id && b.account == account)
+                {
+                    row = row.child(theme::note("Sent to Yoto"));
+                } else if self.snapshot.jobs.iter().any(|j| {
+                    matches!(&j.request,JobRequest::Publish{snapshot,..} if snapshot.id==id)
+                        && !matches!(
+                            j.state,
+                            JobState::Failed { .. }
+                                | JobState::Cancelled
+                                | JobState::Completed { .. }
+                        )
+                }) {
+                    row = row.child(theme::note("See activity for upload progress"));
+                } else {
+                    row = row.child(
+                        div().flex().child(theme::pill(
+                            Button::new(element_id("send-podcast", id))
+                                .label("Send playlist to Yoto")
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.send(
+                                        Command::Publish {
+                                            account: account.clone(),
+                                            playlist: id,
+                                        },
+                                        cx,
+                                    )
+                                })),
+                            theme::Look::Outline,
+                            theme::Height::Medium,
+                            false,
+                            cx,
+                        )),
+                    );
+                }
+            } else {
+                row = row.child(theme::note("Sign in to send this playlist to Yoto."));
+            }
+            lists = lists.child(row);
+        }
+        lists
+    }
+    fn start_podcast(&mut self, newest: bool, cx: &mut Context<Self>) {
+        if self.podcast_stop.is_some() {
+            return;
+        }
+        let source = self.podcast_url.read(cx).value().to_string();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.podcast_stop = Some(stop.clone());
+        self.podcast_status = "Reading RSS…".into();
+        let (tx, mut rx) = tokio::sync::watch::channel(String::new());
+        let task = self.runtime.spawn(crate::podcast::run(
+            self.service.clone(),
+            source,
+            newest,
+            stop,
+            tx,
+        ));
+        cx.spawn(async move |weak, cx| {
+            while rx.changed().await.is_ok() {
+                let message = rx.borrow_and_update().clone();
+                let _ = weak.update(cx, |view, cx| {
+                    view.podcast_status = message;
+                    cx.notify()
+                });
+            }
+            let status = match task.await {
+                Ok(Ok(message)) => message,
+                Ok(Err(err)) => format!("{err}"),
+                Err(_) => "Podcast import interrupted".into(),
+            };
+            let _ = weak.update(cx, |view, cx| {
+                view.podcast_stop = None;
+                view.podcast_status = status;
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn podcast_panel(&self, cx: &mut Context<Self>) -> Div {
+        use theme::{Height, Look};
+        let fr = crate::i18n::language() == crate::i18n::Language::French;
+        let mut actions = div().flex().flex_wrap().gap(px(8.));
+        if let Some(stop) = self.podcast_stop.clone() {
+            actions = actions.child(theme::pill(
+                Button::new("stop-podcast")
+                    .label(if fr { "Arrêter" } else { "Stop import" })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        v.podcast_status = "Stopping…".into();
+                        cx.notify();
+                    })),
+                Look::Outline,
+                Height::Medium,
+                false,
+                cx,
+            ));
+        } else {
+            for (newest, id, label) in [
+                (
+                    true,
+                    "podcast-new",
+                    if fr {
+                        "Plus récents en premier"
+                    } else {
+                        "Newest first"
+                    },
+                ),
+                (
+                    false,
+                    "podcast-old",
+                    if fr {
+                        "Plus anciens en premier"
+                    } else {
+                        "Oldest first"
+                    },
+                ),
+            ] {
+                actions = actions.child(theme::pill(
+                    Button::new(id)
+                        .label(label)
+                        .on_click(cx.listener(move |v, _, _, cx| v.start_podcast(newest, cx))),
+                    Look::Primary,
+                    Height::Medium,
+                    false,
+                    cx,
+                ));
+            }
+        }
+        theme::inset().flex().flex_col().gap(px(10.))
+            .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
+            .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans de nouvelles playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes into new local playlists."}))
+            .child(theme::small_field(Input::new(&self.podcast_url)))
+            .child(actions).child(theme::note(self.podcast_status.clone()))
     }
 }
