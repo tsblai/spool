@@ -41,6 +41,7 @@ pub fn render(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .flex_col()
                         .gap(px(14.))
                         .child(language(cx))
+                        .child(library_storage(view, cx))
                         .child(advanced_mode(view, cx)),
                 ),
         )
@@ -558,4 +559,47 @@ mod tests {
         assert_eq!(initial("« famille Collin »"), "F");
         assert_eq!(initial("—"), "Y");
     }
+}
+
+fn library_storage(view: &AppView, cx: &mut Context<AppView>) -> Div {
+    use gpui_kit::component::switch::Switch;
+    use yoto_infra::library;
+    let root = view.service.profile();
+    let current = library::encrypted(root);
+    let desired = library::requested(root);
+    let label = "Encrypt library";
+    let status = match (current, desired) {
+        (true, true) => "Catalog and media are encrypted.",
+        (false, false) => "Catalog and media are unencrypted.",
+        (true, false) => {
+            "Encryption is still on. Quit all Spool windows and reopen to decrypt this library."
+        }
+        (false, true) => {
+            "Encryption is still off. Quit all Spool windows and reopen to encrypt this library."
+        }
+    };
+    theme::card()
+        .p(px(22.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().child(theme::heading(label, 20.)))
+                .child(
+                    Switch::new("library-encryption")
+                        .accessibility_label(label)
+                        .checked(desired)
+                        .on_click(cx.listener(|view, checked, _, cx| {
+                            if let Err(error) = library::request(view.service.profile(), *checked) {
+                                view.report_error(error, cx);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(theme::note(root.display().to_string()))
+        .child(theme::note(status))
+        .child(theme::note(
+            "Changes apply on restart and need space for a temporary copy. Backups stay encrypted.",
+        ))
 }

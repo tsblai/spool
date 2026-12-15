@@ -28,9 +28,20 @@ The system provides /usr/bin/ffmpeg and /usr/bin/ffprobe. Leave YOTO_DEV_TOOLS
 unset for this setup. A tools directory beside the binary requires the upstream
 manifest and integrity checks.
 
-Data lives under `$XDG_DATA_HOME/spool` (normally ~/.local/share/spool).
-YOTO_PROFILE overrides this location. Keep the corresponding keyring entries
-when backing up or moving an encrypted library.
+## Library storage
+
+Spool keeps the catalog, podcasts and other imported audio in one library under
+`~/Audio/Spool`. The first launch moves the previous XDG profile on the same
+filesystem and leaves a compatibility link. Close all Spool clients first.
+`YOTO_PROFILE` still overrides the location. Existing standalone downloads
+are left untouched.
+
+In **Account and sync**, use **Encrypt library** to change storage for the
+whole library. Encryption starts on. Close all clients and reopen to apply
+the choice. Allow enough disk space for a temporary copy. With encryption off,
+anyone with file access can read the SQLite catalog and media. Internal asset
+names stay stable. Backups remain encrypted and the desktop keyring still
+holds credentials and the library key.
 
 ## Update
 
@@ -47,11 +58,7 @@ Other users can run `git pull --ff-only && ./scripts/linux-install.sh`.
 Open **Import audio**, paste the public HTTPS RSS feed under **Import a podcast**
 and select **Newest first** or **Oldest first**. Either button starts downloading
 the whole available feed, including linked next pages. Check available disk
-space for large shows. Spool creates `~/Audio/Podcasts/<show>/` on first use
-and saves playable, unencrypted originals alongside its encrypted library.
-Episode filenames include a short ID to distinguish identical titles. Removing
-an episode from Spool leaves this copy in place. Reimporting restores missing
-copies from the library. Keep Spool open. Stop leaves completed audio in your
+space for large shows. Keep Spool open. Stop leaves completed audio in your
 library. Importing the same URL again reuses episodes by GUID (or enclosure
 URL when there is no GUID) and creates fresh local playlists.
 

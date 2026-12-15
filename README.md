@@ -52,7 +52,7 @@ I built **Spool** to bring the whole process into one place: find the audio, imp
 - **Icons and covers.** Choose a pixel icon from the catalogue or import your own image, for a song in your library or straight in the playlist.
 - **Your players.** See your players, control playback, and set them up from the app.
 - **English and French.** The interface follows your choice and switches instantly.
-- **Private by default.** Your library is stored encrypted on your computer and can be exported to move it to another one.
+- **Private by default.** Spool encrypts the library by default. You can change this in Account and sync. [Linux library storage](LINUX.md#library-storage) uses one folder for podcasts and other audio. Exported backups stay encrypted.
 
 ## Download
 

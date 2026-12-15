@@ -949,7 +949,7 @@ impl AppView {
         }
         theme::inset().flex().flex_col().gap(px(10.))
             .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
-            .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans ~/Audio/Podcasts et créer des playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes to ~/Audio/Podcasts and create local playlists."}))
+            .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans de nouvelles playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes into new local playlists."}))
             .child(theme::small_field(Input::new(&self.podcast_url)))
             .child(actions).child(theme::note(self.podcast_status.clone()))
     }

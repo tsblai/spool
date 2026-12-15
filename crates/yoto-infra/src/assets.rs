@@ -16,6 +16,7 @@ const CHUNK: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"YOTOAS01";
 pub struct AssetStore {
     pub(crate) root: PathBuf,
+    pub(crate) encrypted: bool,
     pub(crate) key: Zeroizing<[u8; 32]>,
     active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -50,6 +51,7 @@ impl AssetStore {
             }
         }
         Ok(Self {
+            encrypted: crate::library::encrypted(&root),
             root,
             key: Zeroizing::new(key),
             active: Default::default(),
@@ -78,16 +80,40 @@ impl AssetStore {
         self.root.join("assets").join(format!("{id}.yma"))
     }
     pub fn put(&self, path: &Path, extension: &str) -> Result<Asset> {
+        self.put_id(path, extension, AssetId::new())
+    }
+    pub(crate) fn put_id(&self, path: &Path, extension: &str, id: AssetId) -> Result<Asset> {
         let size = fs::metadata(path).map_err(storage)?.len();
         if size == 0 || size > 2_000_000_000 {
             return Err(Failure::Validation(
                 "File must contain audio and be smaller than 2 GB.".into(),
             ));
         }
-        let id = AssetId::new();
+
         let mut temp =
             tempfile::NamedTempFile::new_in(self.root.join("assets")).map_err(storage)?;
         private(temp.path())?;
+        if !self.encrypted {
+            let mut input = File::open(path).map_err(storage)?;
+            let mut digest = Sha256::new();
+            let mut buf = vec![0; CHUNK];
+            loop {
+                let n = input.read(&mut buf).map_err(storage)?;
+                if n == 0 {
+                    break;
+                }
+                digest.update(&buf[..n]);
+                temp.write_all(&buf[..n]).map_err(storage)?;
+            }
+            temp.as_file().sync_all().map_err(storage)?;
+            temp.persist_noclobber(self.path(id)).map_err(storage)?;
+            return Ok(Asset {
+                id,
+                sha256: LocalSha256::new(hex::encode(digest.finalize()))?,
+                bytes: size,
+                extension: extension.into(),
+            });
+        }
         let mut nonce = [0u8; 19];
         rand::thread_rng().fill_bytes(&mut nonce);
         temp.write_all(MAGIC).map_err(storage)?;
@@ -129,6 +155,14 @@ impl AssetStore {
         let lease = self.lease(&asset.extension)?;
         let mut output = lease.file.reopen().map_err(storage)?;
         let mut input = File::open(self.path(asset.id)).map_err(storage)?;
+        if !self.encrypted {
+            if std::io::copy(&mut input, &mut output).map_err(storage)? != asset.bytes
+                || crate::recovery::checksum(lease.path())? != asset.sha256.as_str()
+            {
+                return Err(Failure::Storage("Asset integrity mismatch".into()));
+            }
+            return Ok(lease);
+        }
         let mut magic = [0; 8];
         input.read_exact(&mut magic).map_err(storage)?;
         if &magic != MAGIC {

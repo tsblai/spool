@@ -597,6 +597,7 @@ impl Service {
         Self::with_key(profile, tools, key, lock)
     }
     fn with_key(profile: PathBuf, tools: Tools, key: [u8; 32], lock: File) -> Result<Arc<Self>> {
+        crate::library::apply(&profile, key)?;
         let db = Database::open(&profile.join("catalogue.db"), &key)?;
         let auth = TokenBroker::new(&profile)?;
         let store = AssetStore::new(profile, key)?;

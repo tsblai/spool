@@ -26,6 +26,7 @@ pub fn now() -> u64 {
 }
 
 pub mod bridge;
+pub mod library;
 /// Still named `Yoto` after the app was renamed, like the keyring services
 /// (`dev.yoto.desktop.*`), so an existing library and sign-in survive the rename.
 pub fn default_profile() -> yoto_domain::Result<std::path::PathBuf> {
@@ -33,25 +34,21 @@ pub fn default_profile() -> yoto_domain::Result<std::path::PathBuf> {
         return Ok(path.into());
     }
     #[cfg(target_os = "linux")]
-    if let Some(data) = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
+    return library::default_path();
+    #[cfg(not(target_os = "linux"))]
     {
-        return Ok(data.join("spool"));
+        let base = std::env::var_os(if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "HOME"
+        })
+        .ok_or_else(|| yoto_domain::Failure::Storage("User data directory unavailable".into()))?;
+        Ok(if cfg!(windows) {
+            std::path::PathBuf::from(base).join("Yoto")
+        } else {
+            std::path::PathBuf::from(base).join("Library/Application Support/Yoto")
+        })
     }
-    let base = std::env::var_os(if cfg!(windows) {
-        "LOCALAPPDATA"
-    } else {
-        "HOME"
-    })
-    .ok_or_else(|| yoto_domain::Failure::Storage("User data directory unavailable".into()))?;
-    Ok(if cfg!(windows) {
-        std::path::PathBuf::from(base).join("Yoto")
-    } else if cfg!(target_os = "linux") {
-        std::path::PathBuf::from(base).join(".local/share/spool")
-    } else {
-        std::path::PathBuf::from(base).join("Library/Application Support/Yoto")
-    })
 }
 
 pub mod session;
@@ -68,6 +65,24 @@ pub fn canonical_profile(profile: &std::path::Path) -> yoto_domain::Result<std::
     std::fs::canonicalize(profile).map_err(storage)
 }
 pub fn profile_namespace(profile: &std::path::Path) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok((old, new)) = library::paths()
+        && new.canonicalize().ok().as_deref() == Some(profile)
+        && let Ok(id) = std::fs::read_to_string(profile.join(".original-namespace"))
+        && id
+            == path_namespace(
+                &old.parent()
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap_or_else(|_| old.parent().unwrap().into())
+                    .join("spool"),
+            )
+    {
+        return id;
+    }
+    path_namespace(profile)
+}
+fn path_namespace(profile: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(profile.as_os_str().as_encoded_bytes()))
 }

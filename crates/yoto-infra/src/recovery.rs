@@ -29,7 +29,7 @@ fn recovery_key(text: &str) -> Result<Zeroizing<[u8; 32]>> {
     key.copy_from_slice(&decoded);
     Ok(key)
 }
-fn checksum(path: &Path) -> Result<String> {
+pub(crate) fn checksum(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path).map_err(storage)?;
     let mut digest = Sha256::new();
     let mut bytes = [0; 65536];
@@ -166,6 +166,38 @@ fn verify(source: &Path, recovery: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     }
     Ok(key)
 }
+// Read the asset list from the exported snapshot, including during schema upgrades.
+fn finish_plain_backup(
+    root: &Path,
+    source: &Path,
+    key: &[u8; 32],
+    recovery: &[u8; 32],
+    schema: u32,
+) -> Result<()> {
+    let snapshot = rusqlite::Connection::open(root.join("catalogue.db")).map_err(storage)?;
+    snapshot
+        .pragma_update(None, "key", format!("x'{}'", hex::encode(key)))
+        .map_err(storage)?;
+    let mut query = snapshot
+        .prepare("SELECT payload FROM assets")
+        .map_err(storage)?;
+    let stage = tempfile::tempdir_in(root).map_err(storage)?;
+    let target = AssetStore::new(stage.path().into(), *key)?;
+    for row in query
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(storage)?
+    {
+        let asset: Asset = crate::db::decode(&row.map_err(storage)?)?;
+        let path = source.join("assets").join(format!("{}.yma", asset.id));
+        let written = target.put_id(&path, &asset.extension, asset.id)?;
+        if written.sha256 != asset.sha256 || written.bytes != asset.bytes {
+            return Err(Failure::Storage(
+                "Asset integrity mismatch during backup".into(),
+            ));
+        }
+    }
+    finish(root, &stage.path().join("assets"), key, recovery, schema)
+}
 pub fn backup(db: &Database, store: &AssetStore, destination: &Path, recovery: &str) -> Result<()> {
     if destination.exists() {
         return Err(Failure::Validation(
@@ -178,6 +210,18 @@ pub fn backup(db: &Database, store: &AssetStore, destination: &Path, recovery: &
     std::fs::create_dir_all(parent).map_err(storage)?;
     let temp = tempfile::tempdir_in(parent).map_err(storage)?;
     crate::assets::private(temp.path())?;
+    if !store.encrypted {
+        db.convert(&temp.path().join("catalogue.db"), Some(&store.key))?;
+        finish_plain_backup(
+            temp.path(),
+            &store.root,
+            &store.key,
+            &*recovery_key(recovery)?,
+            crate::db::SCHEMA,
+        )?;
+        std::fs::rename(temp.path(), destination).map_err(storage)?;
+        return Ok(());
+    }
     db.backup(&temp.path().join("catalogue.db"), &store.key)?;
     finish(
         temp.path(),
@@ -202,15 +246,21 @@ pub fn migration_backup(
     std::fs::create_dir_all(&backups).map_err(storage)?;
     crate::assets::private(&backups)?;
     let temp = tempfile::tempdir_in(&backups).map_err(storage)?;
-    let mut out = rusqlite::Connection::open(temp.path().join("catalogue.db")).map_err(storage)?;
-    out.pragma_update(None, "key", format!("x'{}'", hex::encode(key)))
-        .map_err(storage)?;
-    rusqlite::backup::Backup::new(connection, &mut out)
-        .map_err(storage)?
-        .run_to_completion(128, std::time::Duration::from_millis(10), None)
-        .map_err(storage)?;
-    drop(out);
-    finish(temp.path(), &parent.join("assets"), key, key, schema)?;
+    if crate::library::encrypted(parent) {
+        let mut out =
+            rusqlite::Connection::open(temp.path().join("catalogue.db")).map_err(storage)?;
+        out.pragma_update(None, "key", format!("x'{}'", hex::encode(key)))
+            .map_err(storage)?;
+        rusqlite::backup::Backup::new(connection, &mut out)
+            .map_err(storage)?
+            .run_to_completion(128, std::time::Duration::from_millis(10), None)
+            .map_err(storage)?;
+        drop(out);
+        finish(temp.path(), &parent.join("assets"), key, key, schema)?;
+    } else {
+        Database::export_connection(connection, &temp.path().join("catalogue.db"), Some(key))?;
+        finish_plain_backup(temp.path(), parent, key, key, schema)?;
+    }
     std::fs::rename(
         temp.path(),
         backups.join(format!("schema-{schema}-{}", uuid::Uuid::new_v4())),

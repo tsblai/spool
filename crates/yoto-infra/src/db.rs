@@ -38,8 +38,10 @@ impl Database {
     }
     fn open_with_upgrades(path: &Path, key: &[u8; 32], upgrades: &[&str]) -> Result<Self> {
         let mut c = Connection::open(path).map_err(storage)?;
-        c.pragma_update(None, "key", format!("x'{}'", hex::encode(key)))
-            .map_err(storage)?;
+        if crate::library::encrypted(path.parent().unwrap_or(Path::new("."))) {
+            c.pragma_update(None, "key", format!("x'{}'", hex::encode(key)))
+                .map_err(storage)?;
+        }
         c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
             r.get::<_, i64>(0)
         })
@@ -1258,6 +1260,40 @@ impl Database {
         }
         Ok(())
     }
+    pub(crate) fn convert(&self, destination: &Path, key: Option<&[u8; 32]>) -> Result<()> {
+        Self::export_connection(&*self.lock()?, destination, key)
+    }
+    pub(crate) fn export_connection(
+        c: &Connection,
+        destination: &Path,
+        key: Option<&[u8; 32]>,
+    ) -> Result<()> {
+        let version: u32 = c
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(storage)?;
+        let key = key
+            .map(|k| format!("x'{}'", hex::encode(k)))
+            .unwrap_or_default();
+        c.execute(
+            "ATTACH DATABASE ?1 AS converted KEY ?2",
+            params![
+                destination
+                    .to_str()
+                    .ok_or_else(|| storage("Invalid destination"))?,
+                key
+            ],
+        )
+        .map_err(storage)?;
+        let result = (|| {
+            c.query_row("SELECT sqlcipher_export('converted')", [], |_| Ok(()))
+                .map_err(storage)?;
+            c.execute_batch(&format!("PRAGMA converted.user_version={version}"))
+                .map_err(storage)
+        })();
+        c.execute_batch("DETACH DATABASE converted")
+            .map_err(storage)?;
+        result
+    }
     pub fn backup(&self, destination: &Path, key: &[u8; 32]) -> Result<()> {
         if destination.exists() {
             return Err(Failure::Validation(
@@ -1661,7 +1697,7 @@ struct Envelope<T> {
     version: u32,
     value: T,
 }
-fn decode<T: DeserializeOwned>(json: &str) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(json: &str) -> Result<T> {
     let e: Envelope<T> = serde_json::from_str(json).map_err(storage)?;
     if e.version != 1 {
         return Err(Failure::Storage("Unsupported record version".into()));
