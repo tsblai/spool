@@ -69,6 +69,15 @@ impl Tools {
             Some(_) => root,
             None => root,
         };
+        // Linux source installs use the distribution's trusted FFmpeg packages.
+        #[cfg(target_os = "linux")]
+        if !root.try_exists().map_err(storage)? && std::env::var_os("YOTO_DEV_TOOLS").is_none() {
+            let tools = Self::at("/usr/bin".into());
+            if !tools.ffmpeg.is_file() || !tools.ffprobe.is_file() {
+                return Err(Failure::Tool("Install the Linux ffmpeg package".into()));
+            }
+            return Ok(tools);
+        }
         verify_manifest(&root, expected_target())?;
         Ok(Self::at(root))
     }
@@ -463,13 +472,7 @@ pub fn read_image(path: &Path) -> Result<image::DynamicImage> {
 }
 
 pub fn expected_target() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "x86_64-pc-windows-msvc"
-    } else if cfg!(target_arch = "aarch64") {
-        "aarch64-apple-darwin"
-    } else {
-        "x86_64-apple-darwin"
-    }
+    env!("YOTO_BUILD_TARGET")
 }
 /// Verify all packaged files and contained link targets before either entrypoint can execute a helper.
 pub fn verify_manifest(root: &Path, target: &str) -> Result<()> {

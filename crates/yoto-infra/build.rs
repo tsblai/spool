@@ -3,6 +3,10 @@
 use std::path::Path;
 
 fn main() {
+    println!(
+        "cargo:rustc-env=YOTO_BUILD_TARGET={}",
+        std::env::var("TARGET").unwrap()
+    );
     let env_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env");
     println!("cargo:rerun-if-env-changed=YOTO_CLIENT_ID");
     println!("cargo:rerun-if-changed={}", env_file.display());

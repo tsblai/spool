@@ -46,3 +46,6 @@ rodio = { version = "=0.23.0", default-features = false, features = ["playback",
 rodio = { version = "=0.23.0", default-features = false, features = ["wav"] }
 tempfile = "3"
 wiremock = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust", "vendored"] }

@@ -56,6 +56,8 @@ I built **Spool** to bring the whole process into one place: find the audio, imp
 
 ## Download
 
+**Linux** users can [build, install and update this fork](LINUX.md).
+
 For **macOS** and **Windows**. Download the latest version for macOS (Apple Silicon or Intel) or Windows from the [Spool website](https://spool.damiengoehrig.ca/#download), or browse every version in [Releases](https://github.com/damione1/spool/releases). The app checks for updates and installs them for you.
 
 New to it? The [user guide](site/src/docs/index.md) walks through the first import, trimming, playlists and players.

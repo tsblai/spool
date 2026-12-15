@@ -32,6 +32,13 @@ pub fn default_profile() -> yoto_domain::Result<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("YOTO_PROFILE") {
         return Ok(path.into());
     }
+    #[cfg(target_os = "linux")]
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Ok(data.join("spool"));
+    }
     let base = std::env::var_os(if cfg!(windows) {
         "LOCALAPPDATA"
     } else {
@@ -40,6 +47,8 @@ pub fn default_profile() -> yoto_domain::Result<std::path::PathBuf> {
     .ok_or_else(|| yoto_domain::Failure::Storage("User data directory unavailable".into()))?;
     Ok(if cfg!(windows) {
         std::path::PathBuf::from(base).join("Yoto")
+    } else if cfg!(target_os = "linux") {
+        std::path::PathBuf::from(base).join(".local/share/spool")
     } else {
         std::path::PathBuf::from(base).join("Library/Application Support/Yoto")
     })

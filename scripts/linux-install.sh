@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+for tool in /usr/bin/ffmpeg /usr/bin/ffprobe; do
+    test -x "$tool" || { echo "Missing $tool. Install ffmpeg." >&2; exit 1; }
+done
+cargo build --locked -p yoto-desktop
+cargo test --locked -p yoto-infra --test linux
+target=$(cargo metadata --locked --no-deps --format-version=1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+# Rename atomically so a running copy can finish using its original binary.
+tmp=$(mktemp "$HOME/.local/bin/spool.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+install -m755 "$target/debug/yoto-desktop" "$tmp"
+mv -f "$tmp" "$HOME/.local/bin/spool"
+install -m644 assets/branding/app-icon.svg "$data/icons/hicolor/scalable/apps/spool.svg"
+cat >"$data/applications/spool.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Spool
+Comment=Prepare audio and manage Yoto playlists
+Exec="$HOME/.local/bin/spool"
+Icon=spool
+Terminal=false
+Categories=AudioVideo;Audio;
+DESKTOP
