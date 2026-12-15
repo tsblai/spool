@@ -9,7 +9,7 @@ pub fn import(
     if !path.is_file() {
         return Err(Failure::Validation(messages::AUDIO_FILE_MISSING.into()));
     }
-    let info = tools.probe(path)?;
+    let (info, album) = tools.probe_album(path)?;
     let extension = path
         .extension()
         .and_then(|s| s.to_str())
@@ -47,6 +47,7 @@ pub fn import(
         tags: vec![],
         original: original.id,
         info,
+        album: Some(album),
         provenance: Provenance::LocalFile {
             name: path
                 .file_name()

@@ -103,6 +103,9 @@ impl Tools {
             .into())
     }
     pub fn probe(&self, path: &Path) -> Result<AudioInfo> {
+        self.probe_album(path).map(|p| p.0)
+    }
+    pub(crate) fn probe_album(&self, path: &Path) -> Result<(AudioInfo, AlbumMetadata)> {
         #[derive(Deserialize)]
         struct Probe {
             streams: Vec<Stream>,
@@ -110,6 +113,8 @@ impl Tools {
         }
         #[derive(Deserialize)]
         struct Stream {
+            #[serde(default)]
+            tags: std::collections::BTreeMap<String, String>,
             codec_name: Option<String>,
             sample_rate: Option<String>,
             channels: Option<u16>,
@@ -117,6 +122,8 @@ impl Tools {
         }
         #[derive(Deserialize)]
         struct Format {
+            #[serde(default)]
+            tags: std::collections::BTreeMap<String, String>,
             duration: Option<String>,
             size: Option<String>,
         }
@@ -153,26 +160,44 @@ impl Tools {
         if duration == MediaTime::ZERO {
             return Err(Failure::Media(messages::AUDIO_EMPTY.into()));
         }
-        Ok(AudioInfo {
-            duration,
-            bytes: p
-                .format
-                .size
-                .ok_or_else(|| Failure::Media("No size".into()))?
-                .parse()
-                .map_err(media_error)?,
-            codec: stream
-                .codec_name
-                .ok_or_else(|| Failure::Media("No codec".into()))?,
-            sample_rate: stream
-                .sample_rate
-                .ok_or_else(|| Failure::Media("No sample rate".into()))?
-                .parse()
-                .map_err(media_error)?,
-            channels: stream
-                .channels
-                .ok_or_else(|| Failure::Media("No channels".into()))?,
-        })
+        let tag = |keys: &[&str]| {
+            p.format
+                .tags
+                .iter()
+                .chain(&stream.tags)
+                .find(|(k, v)| {
+                    keys.iter().any(|key| k.eq_ignore_ascii_case(key)) && !v.trim().is_empty()
+                })
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let album = AlbumMetadata {
+            name: tag(&["album"]),
+            artist: tag(&["album_artist", "albumartist", "album artist"]),
+        };
+        Ok((
+            AudioInfo {
+                duration,
+                bytes: p
+                    .format
+                    .size
+                    .ok_or_else(|| Failure::Media("No size".into()))?
+                    .parse()
+                    .map_err(media_error)?,
+                codec: stream
+                    .codec_name
+                    .ok_or_else(|| Failure::Media("No codec".into()))?,
+                sample_rate: stream
+                    .sample_rate
+                    .ok_or_else(|| Failure::Media("No sample rate".into()))?
+                    .parse()
+                    .map_err(media_error)?,
+                channels: stream
+                    .channels
+                    .ok_or_else(|| Failure::Media("No channels".into()))?,
+            },
+            album,
+        ))
     }
     pub fn encode(&self, input: &Path, output: &Path, recipe: &MediaRecipe) -> Result<AudioInfo> {
         let trim = recipe.trim;

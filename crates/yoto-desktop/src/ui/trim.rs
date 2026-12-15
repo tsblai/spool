@@ -2160,6 +2160,7 @@ mod tests {
                 sample_rate: 44_100,
                 channels: 2,
             },
+            album: None,
             provenance: Provenance::LocalFile {
                 name: "conte.M4A".into(),
             },

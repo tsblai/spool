@@ -1,0 +1,257 @@
+use super::*;
+use gpui_kit::prelude::FluentBuilder;
+use theme::{Height, Look};
+fn label(en: &'static str, fr: &'static str) -> &'static str {
+    if crate::i18n::language() == crate::i18n::Language::French {
+        fr
+    } else {
+        en
+    }
+}
+#[derive(Clone)]
+pub(super) struct Card {
+    pub(super) key: String,
+    title: String,
+    subtitle: String,
+    kind: &'static str,
+}
+impl Card {
+    pub(super) fn new(m: &MediaItem, names: &BTreeMap<String, String>) -> Self {
+        let (kind, name, artist, category) = if m.podcast() && !m.author.trim().is_empty() {
+            ("podcast", m.author.trim(), "", "Podcast")
+        } else if let Some(album) = m.album.as_ref().filter(|a| !a.name.trim().is_empty()) {
+            ("album", album.name.trim(), album.artist.trim(), "Album")
+        } else {
+            ("other", "", "", "Audio")
+        };
+        let normalize = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let name_key = normalize(name);
+        let key = format!("{kind}:{}:{name_key}{}", name_key.len(), normalize(artist));
+        let title = names.get(&key).cloned().unwrap_or_else(|| {
+            if name.is_empty() {
+                label("Other audio", "Autres audios").to_string()
+            } else {
+                name.to_owned()
+            }
+        });
+        Self {
+            key,
+            title,
+            subtitle: artist.to_owned(),
+            kind: category,
+        }
+    }
+    pub(super) fn search(&self, m: &MediaItem) -> String {
+        format!(
+            "{} {} {} {} {} {}",
+            self.title,
+            self.subtitle,
+            m.album.as_ref().map_or("", |a| a.name.as_str()),
+            m.title,
+            m.author,
+            m.tags.join(" ")
+        )
+        .to_lowercase()
+    }
+}
+impl AppView {
+    fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.library_card = key;
+        self.card_input = None;
+        if let Some(id) = self.selected_media.take() {
+            if let Some(panel) = self.trims.get(&id) {
+                panel.update(cx, |p, cx| p.set_active(false, cx));
+            }
+            self.send(Command::StopPreview, cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn visible_tracks(&self) -> Vec<usize> {
+        self.library_rows
+            .iter()
+            .copied()
+            .filter(|i| {
+                self.library_card
+                    .as_ref()
+                    .is_none_or(|key| key.is_empty() || *key == self.search_index[*i].card.key)
+            })
+            .collect()
+    }
+}
+pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let mut groups = BTreeMap::new();
+    for i in &view.library_rows {
+        let row = &view.search_index[*i];
+        let group = groups
+            .entry(&row.card.key)
+            .or_insert((&row.card, 0usize, 0.0));
+        group.1 += 1;
+        group.2 += row.duration.seconds();
+    }
+    let mut groups = groups.into_values().collect::<Vec<_>>();
+    groups.sort_by_cached_key(|(card, _, _)| card.title.to_lowercase());
+    div()
+        .id("library-cards")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(16.))
+                .pb(px(24.))
+                .children(groups.into_iter().map(|(card, count, seconds)| {
+                    let key = card.key.clone();
+                    let family = theme::family_for(&key);
+                    theme::card()
+                        .id(element_id("library-card", &key))
+                        .w(px(238.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(theme::c(family.soft)))
+                        .on_click(cx.listener(move |v, _, _, cx| v.browse(Some(key.clone()), cx)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(theme::thumbnail(&card.key, 64., 14.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(theme::heading(card.kind, 15.))
+                                        .child(theme::meta(format!(
+                                            "{count} • {}",
+                                            duration_text(seconds)
+                                        ))),
+                                ),
+                        )
+                        .child(theme::heading(card.title.clone(), 19.).truncate())
+                        .when(!card.subtitle.is_empty(), |d| {
+                            d.child(theme::meta(card.subtitle.clone()).truncate())
+                        })
+                })),
+        )
+        .into_any_element()
+}
+pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
+    let mut row = div().flex().items_center().gap(px(10.)).flex_wrap();
+    let cards = view.library_card.is_none();
+    row = row
+        .child(theme::segment(
+            Button::new("show-cards")
+                .label(label("Cards", "Fiches"))
+                .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
+            cards,
+            Height::Small,
+            cx,
+        ))
+        .child(theme::segment(
+            Button::new("show-all")
+                .label(label("All audio", "Tous les audios"))
+                .on_click(cx.listener(|v, _, _, cx| v.browse(Some(String::new()), cx))),
+            view.library_card.as_deref() == Some(""),
+            Height::Small,
+            cx,
+        ));
+    if let Some(key) = &view.library_card
+        && let Some(card) = view
+            .search_index
+            .iter()
+            .find(|r| r.card.key == *key)
+            .map(|r| &r.card)
+    {
+        let key = key.clone();
+        if let Some(input) = &view.card_input {
+            row = row
+                .child(theme::field(Input::new(input)).flex_1().min_w(px(150.)))
+                .child(theme::pill(
+                    Button::new("save-card")
+                        .label(label("Save", "Enregistrer"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let Some(input) = &v.card_input else { return };
+                            let title = input.read(cx).value().to_string();
+                            if let Err(error) = Rules::title(title.trim()) {
+                                v.report_error(error, cx);
+                                return;
+                            }
+                            v.send(
+                                Command::RenameLibraryCard {
+                                    key: key.clone(),
+                                    title,
+                                },
+                                cx,
+                            );
+                            v.card_input = None;
+                            cx.notify();
+                        })),
+                    Look::Primary,
+                    Height::Small,
+                    false,
+                    cx,
+                ))
+                .child(theme::pill(
+                    Button::new("cancel-card")
+                        .label(label("Cancel", "Annuler"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.card_input = None;
+                            cx.notify();
+                        })),
+                    Look::Ghost,
+                    Height::Small,
+                    false,
+                    cx,
+                ));
+        } else {
+            let title = card.title.clone();
+            row = row
+                .child(
+                    theme::heading(title.clone(), 20.)
+                        .truncate()
+                        .min_w_0()
+                        .flex_1(),
+                )
+                .child(theme::pill(
+                    Button::new("rename-card")
+                        .label(label("Rename", "Renommer"))
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.card_input = Some(cx.new(|cx| {
+                                InputState::new(window, cx).default_value(title.clone())
+                            }));
+                            cx.notify();
+                        })),
+                    Look::Outline,
+                    Height::Small,
+                    false,
+                    cx,
+                ));
+            if view.snapshot.library_names.contains_key(&key) {
+                row = row.child(theme::pill(
+                    Button::new("reset-card")
+                        .label(label("Restore name", "Nom d’origine"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.send(
+                                Command::RenameLibraryCard {
+                                    key: key.clone(),
+                                    title: String::new(),
+                                },
+                                cx,
+                            )
+                        })),
+                    Look::Ghost,
+                    Height::Small,
+                    false,
+                    cx,
+                ));
+            }
+        }
+    }
+    row.into_any_element()
+}

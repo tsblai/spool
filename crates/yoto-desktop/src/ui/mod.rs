@@ -6,6 +6,7 @@ mod editor;
 mod group;
 mod imports;
 mod library;
+mod library_cards;
 mod pixelart;
 mod players;
 mod reconciliation;
@@ -51,6 +52,8 @@ pub struct AppView {
     pub account_sync_details_open: bool,
     /// The last export or import dialog, kept while it runs so its result is not lost.
     transfer: Option<Entity<transfer::LibraryTransfer>>,
+    library_card: Option<String>,
+    card_input: Option<Entity<InputState>>,
     pub library_rows: Vec<usize>,
     playlist_media_choices: Arc<editor::MediaChoices>,
     playlist_icon_choices: Arc<pixelart::IconChoices>,
@@ -204,6 +207,8 @@ impl AppView {
             search_generation: 0,
             account_sync_details_open: false,
             transfer: None,
+            library_card: None,
+            card_input: None,
             library_rows,
             playlist_media_choices,
             playlist_icon_choices,
@@ -281,6 +286,15 @@ impl AppView {
         self.playlist_rows = playlist_rows;
         self.snapshot = snapshot;
         self.revisions = revisions;
+        if self
+            .library_card
+            .as_ref()
+            .is_some_and(|key| !key.is_empty() && !index.iter().any(|r| r.card.key == *key))
+        {
+            self.library_card = None;
+            self.card_input = None;
+        }
+        self.library_rows.retain(|i| *i < index.len());
         self.search_index = index;
         self.load_media_icons(cx);
         if let Some(id) = self.selected_playlist
@@ -1084,6 +1098,7 @@ const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff", "aif", "wma",
 ];
 struct SearchRow {
+    card: library_cards::Card,
     index: usize,
     title: String,
     author: String,
@@ -1106,12 +1121,16 @@ impl PreparedSnapshot {
                 .media
                 .iter()
                 .enumerate()
-                .map(|(index, m)| SearchRow {
-                    index,
-                    title: m.title.to_lowercase(),
-                    author: m.author.to_lowercase(),
-                    search: format!("{} {} {}", m.title, m.author, m.tags.join(" ")).to_lowercase(),
-                    duration: m.info.duration,
+                .map(|(index, m)| {
+                    let card = library_cards::Card::new(m, &snapshot.library_names);
+                    SearchRow {
+                        index,
+                        title: m.title.to_lowercase(),
+                        author: m.author.to_lowercase(),
+                        search: card.search(m),
+                        card,
+                        duration: m.info.duration,
+                    }
                 })
                 .collect(),
         );
@@ -1591,6 +1610,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         | Command::DeletePlaylist(_)
         | Command::AddMedia { .. }
         | Command::DeleteRecipe { .. }
+        | Command::RenameLibraryCard { .. }
         | Command::UpdateMedia { .. }
         | Command::SetMediaIcon { .. }
         | Command::SetMediaChapters { .. }

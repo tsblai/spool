@@ -377,6 +377,7 @@ mod tests {
                 sample_rate: 44100,
                 channels: 2,
             },
+            album: None,
             provenance: Provenance::LocalFile {
                 name: "conte.mp3".into(),
             },

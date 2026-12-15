@@ -1036,6 +1036,7 @@ pub(crate) fn catalogue_fixture(
             sample_rate: 44100,
             channels: 2,
         },
+        album: None,
         provenance: Provenance::LocalFile {
             name: "fixture.mp3".into(),
         },
@@ -1183,6 +1184,7 @@ async fn ten_thousand_catalogue_rows_page_across_bounded_ipc_and_aliases_share_o
                 sample_rate: 44100,
                 channels: 2,
             },
+            album: None,
             provenance: Provenance::LocalFile {
                 name: "fixture.mp3".into(),
             },
@@ -1364,6 +1366,7 @@ fn migration_failure_keeps_v1_and_recoverable_encrypted_snapshot() {
             sample_rate: 44100,
             channels: 1,
         },
+        album: None,
         provenance: Provenance::LocalFile {
             name: "original.mp3".into(),
         },
@@ -1483,6 +1486,7 @@ fn media_and_imports_from_a_source_no_longer_offered_still_open() {
             sample_rate: 48000,
             channels: 2,
         },
+        album: None,
         provenance: Provenance::LocalFile {
             name: "berceuse.mp3".into(),
         },
@@ -2221,4 +2225,93 @@ async fn a_cover_preview_is_a_small_png_of_the_cover() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn library_album_tags_backfill_and_rename_survive_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("library");
+    let service = Service::isolated(profile.clone(), tools(), [41; 32]).unwrap();
+    for (i, ext) in ["mp3", "opus"].iter().enumerate() {
+        let path = root.path().join(format!("Song {}.{ext}", i + 1));
+        assert!(
+            std::process::Command::new(&service.tools.ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=2",
+                    "-metadata",
+                    "album=Midnight Radio",
+                    "-metadata",
+                    "album_artist=The Satellites"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (mut m, asset, recipe, wave) = crate::sources::import(
+            &service.tools,
+            &service.store,
+            &ImportSelection::LocalFile { path },
+        )
+        .unwrap();
+        let album = m.album.as_ref().unwrap();
+        assert_eq!(album.name, "Midnight Radio");
+        assert_eq!(album.artist, "The Satellites");
+        if i == 0 {
+            m.album = None;
+        }
+        service
+            .db
+            .put(Table::Asset, &asset.id.to_string(), &asset)
+            .unwrap();
+        service
+            .db
+            .put(Table::Asset, &wave.id.to_string(), &wave)
+            .unwrap();
+        service.db.put(Table::Media, &m.id.to_string(), &m).unwrap();
+        service
+            .db
+            .put(Table::Recipe, &recipe.id.to_string(), &recipe)
+            .unwrap();
+    }
+    let worker = service.start();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while service
+            .snapshot()
+            .unwrap()
+            .media
+            .iter()
+            .any(|m| m.album.is_none())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let _ = worker.await;
+    service
+        .execute(Command::RenameLibraryCard {
+            key: "album:test".into(),
+            title: "Night music".into(),
+        })
+        .await
+        .unwrap();
+    drop(service);
+    let service = Service::isolated(profile.clone(), tools(), [41; 32]).unwrap();
+    let snap = service.snapshot().unwrap();
+    assert_eq!(snap.library_names["album:test"], "Night music");
+    assert!(
+        snap.media
+            .iter()
+            .all(|m| m.album.as_ref().unwrap().name == "Midnight Radio")
+    );
+    service.db.rename_card("album:test", "").unwrap();
+    assert!(service.snapshot().unwrap().library_names.is_empty());
+    drop(service);
 }

@@ -18,6 +18,8 @@ use yoto_domain::*;
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub active_account: Option<AccountId>,
+    #[serde(default)]
+    pub library_names: BTreeMap<String, String>,
     pub media: Vec<MediaItem>,
     pub recipes: Vec<MediaRecipe>,
     pub playlists: Vec<Playlist>,
@@ -89,6 +91,10 @@ pub enum Command {
         source: PathBuf,
         destination: PathBuf,
         recovery_key: String,
+    },
+    RenameLibraryCard {
+        key: String,
+        title: String,
     },
     UpdateMedia {
         media: MediaId,
@@ -746,6 +752,7 @@ impl Service {
             .unwrap_or(&empty);
         Ok(Snapshot {
             active_account: remote.active.clone(),
+            library_names: self.db.library_names()?,
             media: self.db.list(Table::Media)?,
             recipes: self.db.list(Table::Recipe)?,
             playlists: self.db.list(Table::Playlist)?,
@@ -846,6 +853,36 @@ impl Service {
     pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
+            // Scan one legacy original at a time. Dropping the worker stops the scan.
+            let scan = service.clone();
+            let service_for_scan = service.clone();
+            let scanner = tokio::spawn(async move {
+                let Ok(Ok(items)) =
+                    tokio::task::spawn_blocking(move || scan.db.list::<MediaItem>(Table::Media))
+                        .await
+                else {
+                    return;
+                };
+                for item in items
+                    .into_iter()
+                    .filter(|m| m.album.is_none() && !m.podcast())
+                {
+                    let scan = service_for_scan.clone();
+                    let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                        let lease = scan.store.materialize(&scan.asset(item.original)?)?;
+                        let (_, album) = scan.tools.probe_album(lease.path())?;
+                        scan.db.set_album(item.id, &album)
+                    })
+                    .await;
+                }
+            });
+            struct AbortScan(tokio::task::JoinHandle<()>);
+            impl Drop for AbortScan {
+                fn drop(&mut self) {
+                    self.0.abort();
+                }
+            }
+            let _scanner = AbortScan(scanner);
             loop {
                 let db = service.clone();
                 let jobs = tokio::task::spawn_blocking(move || db.db.list::<Job>(Table::Job)).await;
@@ -932,6 +969,7 @@ impl Service {
             | Command::SaveCopy(_)
             | Command::DeletePlaylist(_)
             | Command::AddMedia { .. }
+            | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
             | Command::SetMediaChapters { .. }
@@ -1745,6 +1783,7 @@ impl Service {
             | Command::DismissJobs(_)
             | Command::Backup { .. }
             | Command::Restore { .. }
+            | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
             | Command::SetMediaChapters { .. }
@@ -1829,6 +1868,7 @@ impl Service {
             | Command::JobsPage { .. }
             | Command::DismissJobs(_)
             | Command::Restore { .. }
+            | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaChapters { .. }
             | Command::StopPreview
@@ -1986,6 +2026,10 @@ impl Service {
             Command::CollectGarbage => {
                 let count = self.collect_garbage()?;
                 Ok(Reply::Data(serde_json::json!({"reclaimed_assets":count})))
+            }
+            Command::RenameLibraryCard { key, title } => {
+                self.db.rename_card(&key, &title)?;
+                Ok(Reply::Updated)
             }
             Command::UpdateMedia { media, metadata } => {
                 self.db.update_media_metadata(media, &metadata)?;

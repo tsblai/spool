@@ -28,6 +28,20 @@ The system provides /usr/bin/ffmpeg and /usr/bin/ffprobe. Leave YOTO_DEV_TOOLS
 unset for this setup. A tools directory beside the binary requires the upstream
 manifest and integrity checks.
 
+## Library cards
+
+The Library opens in **Cards**. Open a card to browse its tracks, then use
+**Rename** and **Save** to give it a local name. **Restore name** returns to
+the original. Names apply to future matching imports and leave playlists,
+individual titles and audio files unchanged. Search finds both names.
+**All audio** shows the full track list.
+
+Podcast imports group by show name. Local files group by album and album
+artist when present. Shows with identical names share a card, as do albums
+with the same title and no album artist. **Other audio** holds untagged files.
+The first launch scans older local imports in the background. A file may
+appear in **Other audio** until its tags have been read.
+
 ## Library storage
 
 Spool keeps the catalog, podcasts and other imported audio in one library under

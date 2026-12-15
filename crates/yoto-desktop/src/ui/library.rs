@@ -83,17 +83,19 @@ fn selected_batch(
 }
 
 pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView>) -> AnyElement {
+    let tracks = view.visible_tracks();
+    let empty = tracks.is_empty();
     let mut list = gpui_kit::uniform_list(
         "library-list",
-        view.library_rows.len(),
+        tracks.len(),
         cx.processor(
-            |view: &mut AppView,
-             range: std::ops::Range<usize>,
-             _window,
-             cx: &mut Context<AppView>| {
+            move |view: &mut AppView,
+                  range: std::ops::Range<usize>,
+                  _window,
+                  cx: &mut Context<AppView>| {
                 let mut rows = Vec::new();
                 for index in range {
-                    let media = &view.snapshot.media[view.library_rows[index]];
+                    let media = &view.snapshot.media[tracks[index]];
                     let id = media.id;
                     let selected = view.selected_media_set.contains(&id);
                     let open = view.selected_media == Some(id);
@@ -239,7 +241,9 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                     )),
             )
             .into_any_element();
-    } else if view.library_rows.is_empty() {
+    } else if !empty && view.library_card.is_none() {
+        list = library_cards::grid(view, cx);
+    } else if empty {
         list = div()
             .flex_1()
             .pt(px(12.))
@@ -302,6 +306,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 .gap(px(16.))
                 .child(header)
                 .children((count > 0).then(|| library_controls(view, cx)))
+                .children((count > 0).then(|| library_cards::nav(view, cx)))
                 .child(list)
                 .children(selection_bar(view, cx)),
         )
@@ -355,7 +360,9 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .text_color(theme::c(theme::MUTED_WARM)),
                 ),
         )
-        .child(theme::segmented().children(sorts))
+        .when(view.library_card.is_some(), |d| {
+            d.child(theme::segmented().children(sorts))
+        })
         .into_any_element()
 }
 
@@ -385,7 +392,7 @@ fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement 
                     PopupMenuItem::new(tr!("Tout sélectionner")).on_click(move |_, _, cx| {
                         let _ = select.update(cx, |v, cx| {
                             v.selected_media_set = v
-                                .library_rows
+                                .visible_tracks()
                                 .iter()
                                 .map(|i| v.snapshot.media[*i].id)
                                 .collect();
@@ -526,6 +533,35 @@ mod tests {
     use yoto_domain::*;
     use yoto_infra::Snapshot;
 
+    #[test]
+    fn cards_follow_metadata_and_keep_aliases_across_imports() {
+        use super::super::library_cards::Card;
+        let mut m = audio();
+        let mut names = std::collections::BTreeMap::new();
+        let other = Card::new(&m, &names).key;
+        m.album = Some(AlbumMetadata {
+            name: "Greatest Hits".into(),
+            artist: "A".into(),
+        });
+        let album = Card::new(&m, &names).key;
+        assert_ne!(album, other);
+        names.insert(album.clone(), "Favourites".to_owned());
+        m.album.as_mut().unwrap().name = " greatest  HITS ".into();
+        let card = Card::new(&m, &names);
+        assert_eq!(card.key, album);
+        assert!(card.search(&m).contains("favourites"));
+        m.album.as_mut().unwrap().artist = "B".into();
+        assert_ne!(album, Card::new(&m, &names).key);
+        m.provenance = Provenance::LocalFile {
+            name: "podcast-test.audio".into(),
+        };
+        m.author = "Morning show".into();
+        let show = Card::new(&m, &names).key;
+        m.album = None;
+        assert_eq!(Card::new(&m, &names).key, show);
+        m.author = "Evening show".into();
+        assert_ne!(Card::new(&m, &names).key, show);
+    }
     fn audio() -> MediaItem {
         MediaItem {
             id: MediaId::new(),
@@ -540,6 +576,7 @@ mod tests {
                 sample_rate: 44100,
                 channels: 2,
             },
+            album: None,
             provenance: Provenance::LocalFile {
                 name: "audio.mp3".into(),
             },

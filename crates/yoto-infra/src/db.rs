@@ -22,19 +22,50 @@ pub(crate) enum InjectedWrite {
     Binding,
 }
 /// The catalogue schema this application writes, set by the last migration.
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 /// Migrations from schema 1, in order: the first one brings the catalogue to schema 2.
-const UPGRADES: [&str; 2] = [
+const UPGRADES: [&str; 3] = [
     include_str!("../../../db/migrations/002.sql"),
     include_str!("../../../db/migrations/003.sql"),
+    include_str!("../../../db/migrations/004.sql"),
 ];
 impl Database {
+    pub(crate) fn library_names(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let c = self.lock()?;
+        let mut q = c
+            .prepare("SELECT id,title FROM library_names")
+            .map_err(storage)?;
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(storage)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(storage)
+    }
+    pub(crate) fn rename_card(&self, key: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            self.lock()?
+                .execute("DELETE FROM library_names WHERE id=?1", [key])
+                .map_err(storage)?;
+        } else {
+            Rules::title(title)?;
+            self.lock()?.execute("INSERT INTO library_names VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET title=excluded.title",params![key,title]).map_err(storage)?;
+        }
+        self.changed_tables(&[Table::Media]);
+        Ok(())
+    }
+    pub(crate) fn set_album(&self, id: MediaId, album: &AlbumMetadata) -> Result<()> {
+        let json = serde_json::to_string(album).map_err(storage)?;
+        self.lock()?.execute("UPDATE media_items SET payload=json_set(payload,'$.value.album',json(?2)) WHERE id=?1",params![id.to_string(),json]).map_err(storage)?;
+        self.changed_tables(&[Table::Media]);
+        Ok(())
+    }
+
     pub fn open(path: &Path, key: &[u8; 32]) -> Result<Self> {
         Self::open_with_upgrades(path, key, &UPGRADES)
     }
     #[cfg(test)]
     pub(crate) fn open_injected_upgrade(path: &Path, key: &[u8; 32], sql: &str) -> Result<Self> {
-        Self::open_with_upgrades(path, key, &[sql, UPGRADES[1]])
+        Self::open_with_upgrades(path, key, &[sql, UPGRADES[1], UPGRADES[2]])
     }
     fn open_with_upgrades(path: &Path, key: &[u8; 32], upgrades: &[&str]) -> Result<Self> {
         let mut c = Connection::open(path).map_err(storage)?;

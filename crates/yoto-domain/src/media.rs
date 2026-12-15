@@ -36,7 +36,15 @@ pub struct Asset {
     pub extension: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AlbumMetadata {
+    pub name: String,
+    pub artist: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MediaItem {
+    /// None means this older import has yet to be scanned.
+    #[serde(default)]
+    pub album: Option<AlbumMetadata>,
     pub id: MediaId,
     pub title: String,
     pub author: String,
@@ -66,6 +74,10 @@ pub struct MediaChapter {
     pub title: String,
 }
 impl MediaItem {
+    pub fn podcast(&self) -> bool {
+        let Provenance::LocalFile { name } = &self.provenance;
+        name.starts_with("podcast-") && name.ends_with(".audio")
+    }
     /// Record chapter marks on this media. They must start at zero, increase, stay inside
     /// the audio and bear titles short enough for Yoto; fewer than two chapters mean no
     /// marks at all, so the list is emptied.
