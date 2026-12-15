@@ -5,6 +5,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 for tool in /usr/bin/ffmpeg /usr/bin/ffprobe; do
     test -x "$tool" || { echo "Missing $tool. Install ffmpeg." >&2; exit 1; }
 done
+export SPOOL_LINUX_REVISION="$(git rev-parse HEAD)"
 cargo build --locked -p yoto-desktop
 cargo test --locked -p yoto-infra --test linux
 cargo test --locked -p yoto-desktop podcast::

@@ -30,7 +30,7 @@ fn manifest(version: &str, platform: Platform) -> Manifest {
             platform,
             Artifact {
                 url: format!(
-                    "https://github.com/damione1/spool/releases/download/v{version}/{}",
+                    "https://github.com/tsblai/spool/releases/download/v{version}/{}",
                     platform.archive_names(&version)[0]
                 ),
                 signature: signature(),
@@ -216,7 +216,7 @@ fn current_and_legacy_archive_names_are_accepted_and_bound_to_the_signature() {
     for (platform, name) in cases {
         let mut value = manifest("0.2.0", platform);
         value.platforms.get_mut(&platform).unwrap().url =
-            format!("https://github.com/damione1/spool/releases/download/v0.2.0/{name}");
+            format!("https://github.com/tsblai/spool/releases/download/v0.2.0/{name}");
         let release = select_release(value, &current, platform).unwrap().unwrap();
         // download() requires the trusted comment to name this exact file.
         assert_eq!(release.archive_name(), name);
@@ -232,7 +232,7 @@ fn current_and_legacy_archive_names_are_accepted_and_bound_to_the_signature() {
     ] {
         let mut value = manifest("0.2.0", Platform::Windows);
         value.platforms.get_mut(&Platform::Windows).unwrap().url =
-            format!("https://github.com/damione1/spool/releases/download/v0.2.0/{name}");
+            format!("https://github.com/tsblai/spool/releases/download/v0.2.0/{name}");
         assert!(
             select_release(value, &current, Platform::Windows).is_err(),
             "{name}"
@@ -241,9 +241,11 @@ fn current_and_legacy_archive_names_are_accepted_and_bound_to_the_signature() {
 }
 #[test]
 fn spool_reads_its_own_manifest_and_release_folder() {
-    assert!(MANIFEST_URL.starts_with("https://github.com/damione1/spool/"));
+    assert!(MANIFEST_URL.starts_with("https://github.com/tsblai/spool/"));
     let current = AppVersion::Release(Version::parse("0.1.0").unwrap());
     let mut value = manifest("0.2.0", Platform::Windows);
-    value.platforms.get_mut(&Platform::Windows).unwrap().url = "https://github.com/damione1/yoto-media-manager/releases/download/v0.2.0/Spool-0.2.0-windows-x86_64.zip".into();
+    value.platforms.get_mut(&Platform::Windows).unwrap().url =
+        "https://github.com/damione1/spool/releases/download/v0.2.0/Spool-0.2.0-windows-x86_64.zip"
+            .into();
     assert!(select_release(value, &current, Platform::Windows).is_err());
 }

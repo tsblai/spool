@@ -59,7 +59,13 @@ holds credentials and the library key.
 
 ## Update
 
-Fork maintainers with push access can run `./scripts/linux-update.sh` from
+**Updates** checks only `tsblai/spool` on `linux`. Choose **Build and install**
+to fast-forward the installation checkout to the checked revision, run the
+installer and tests, then reopen Spool. Keep the original checkout clean and
+in place. The terminal equivalent is `./scripts/linux-update.sh`. Neither path
+pushes changes or merges upstream. The installer requires a Git checkout.
+
+Fork maintainers with push access can run `./scripts/linux-sync-upstream.sh` from
 a clean linux branch. It fast-forwards from origin/linux, merges upstream/master,
 rebuilds, tests, installs locally and pushes both branches together without
 force. If a merge conflicts, resolve it and commit or run `git merge --abort`.

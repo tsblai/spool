@@ -109,8 +109,8 @@ class UpdaterReleaseTests(unittest.TestCase):
             folder = self.build_all()
             release.assemble(folder)
         channels = {
-            "spool-latest.json": ("Spool", "damione1/spool"),
-            "latest.json": ("YotoMediaManager", "damione1/yoto-media-manager"),
+            "spool-latest.json": ("Spool", "tsblai/spool"),
+            "latest.json": ("YotoMediaManager", "tsblai/spool"),
         }
         for manifest_name, (name, repository) in channels.items():
             manifest = json.loads((folder / manifest_name).read_text())
@@ -164,7 +164,7 @@ class UpdaterReleaseTests(unittest.TestCase):
             path.write_text(original)
             legacy = folder / "windows-x86_64-legacy.json"
             metadata = json.loads(legacy.read_text())
-            metadata["url"] = metadata["url"].replace("damione1/yoto-media-manager", "damione1/spool")
+            metadata["url"] = metadata["url"].replace("tsblai/spool", "damione1/spool")
             legacy.write_text(json.dumps(metadata))
             with self.assertRaisesRegex(SystemExit, "Mismatched release artifact"):
                 release.assemble(folder)

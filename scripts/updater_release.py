@@ -12,7 +12,7 @@ APP_NAME = 'Spool'
 # Releases installed as YotoMediaManager read 'latest.json' at the former repository URL and
 # accept only archives under their own name, signed with this label. Each release also
 # publishes that format, holding the same application, so they keep updating.
-CHANNELS = {'spool-latest.json': (APP_NAME, 'damione1/spool', ''), 'latest.json': ('YotoMediaManager', 'damione1/yoto-media-manager', '-legacy')}
+CHANNELS = {'spool-latest.json': (APP_NAME, 'tsblai/spool', ''), 'latest.json': ('YotoMediaManager', 'tsblai/spool', '-legacy')}
 SIGNATURE_LABEL = 'YotoMediaManager'
 PLATFORMS = {'aarch64-apple-darwin': ('darwin-aarch64', 'tar.gz'), 'x86_64-apple-darwin': ('darwin-x86_64', 'tar.gz'), 'x86_64-pc-windows-msvc': ('windows-x86_64', 'zip')}
 def version():

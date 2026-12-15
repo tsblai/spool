@@ -47,8 +47,8 @@ const PUBLIC_KEY: &str = include_str!("../../../distribution/updater.pub");
 /// Installed YotoMediaManager releases read `latest.json` from the former repository URL,
 /// which keeps pointing at archives in the format they accept. This manifest is Spool's.
 const MANIFEST_URL: &str =
-    "https://github.com/damione1/spool/releases/latest/download/spool-latest.json";
-const RELEASE_DOWNLOADS: &str = "https://github.com/damione1/spool/releases/download";
+    "https://github.com/tsblai/spool/releases/latest/download/spool-latest.json";
+const RELEASE_DOWNLOADS: &str = "https://github.com/tsblai/spool/releases/download";
 /// The application's file name: `Spool.app` on macOS, the `Spool` folder on Windows,
 /// and the prefix of update archives.
 const APP_NAME: &str = "Spool";

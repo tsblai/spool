@@ -1,7 +1,11 @@
 use super::*;
 use gpui_kit::component::{WindowExt, spinner::Spinner};
 use yoto_updater::{AppVersion, CURRENT_VERSION, UpdateAction, UpdateState};
+#[path = "fork_update.rs"]
+mod fork_update;
+use fork_update::ForkUpdate;
 pub(super) struct UpdatePanel {
+    fork: ForkUpdate,
     state: Arc<UpdateState>,
     notice: Option<Failure>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -63,7 +67,10 @@ impl UpdatePanel {
             }
         });
         // A nightly is never checked on its own: it is not a published release to keep current.
-        if !cfg!(debug_assertions) && !AppVersion::current().is_nightly() {
+        if !cfg!(target_os = "linux")
+            && !cfg!(debug_assertions)
+            && !AppVersion::current().is_nightly()
+        {
             let service = service.clone();
             runtime.spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -73,6 +80,7 @@ impl UpdatePanel {
             });
         }
         Self {
+            fork: ForkUpdate::Idle,
             notice: None,
             state: Arc::new(UpdateState::Idle),
             runtime,
@@ -90,6 +98,9 @@ impl UpdatePanel {
     }
     /// A new version is known and not installed yet: the status bar marks it with a dot.
     pub fn update_available(&self) -> bool {
+        if cfg!(target_os = "linux") {
+            return matches!(self.fork, ForkUpdate::Available(_));
+        }
         match self.state.as_ref() {
             UpdateState::Available(_)
             | UpdateState::Downloading { .. }
@@ -152,6 +163,9 @@ impl UpdatePanel {
 impl Render for UpdatePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use theme::{Height, Look};
+        if cfg!(target_os = "linux") {
+            return self.fork_dialog(cx);
+        }
         let busy = |text: String| {
             div()
                 .flex()
