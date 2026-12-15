@@ -1140,7 +1140,7 @@ impl Render for AppView {
             Route::Account => account::render(self, cx),
         };
         let nav = sidebar(self, cx);
-        div()
+        let frame = div()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::blur_input_outside))
@@ -1150,7 +1150,37 @@ impl Render for AppView {
             .flex()
             .flex_col()
             .bg(theme::c(theme::CREAM))
-            .text_color(theme::c(theme::INK))
+            .text_color(theme::c(theme::INK));
+        // GNOME Wayland delegates decorations to clients. Other compositors
+        // may already provide a native title bar and window buttons.
+        #[cfg(target_os = "linux")]
+        let frame = if matches!(window.window_decorations(), Decorations::Client { .. })
+            && !window.is_fullscreen()
+        {
+            let view = cx.entity().downgrade();
+            frame.child(
+                gpui_kit::component::TitleBar::new()
+                    .bg(theme::c(theme::CREAM))
+                    .border_color(theme::c(theme::DIVIDER))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(PRODUCT_NAME),
+                    )
+                    .on_close_window(move |_, window, cx| {
+                        if view
+                            .update(cx, |view, cx| view.request_quit(cx))
+                            .unwrap_or(false)
+                        {
+                            window.remove_window();
+                        }
+                    }),
+            )
+        } else {
+            frame
+        };
+        frame
             .child(
                 div()
                     .flex()
