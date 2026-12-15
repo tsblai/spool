@@ -30,11 +30,11 @@ manifest and integrity checks.
 
 ## Library cards
 
-The Library opens in **Cards**. Open a card to browse its tracks, then use
+The Library opens in **Books**. Open a card to browse its tracks, then use
 **Rename** and **Save** to give it a local name. **Restore name** returns to
 the original. Names apply to future matching imports and leave playlists,
 individual titles and audio files unchanged. Search finds both names.
-**All audio** shows the full track list.
+**Files** shows the full track list.
 
 Podcast imports group by show name. Local files group by album and album
 artist when present. Shows with identical names share a card, as do albums

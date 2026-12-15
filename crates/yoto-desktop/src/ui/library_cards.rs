@@ -162,7 +162,7 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     row = row
         .child(theme::segment(
             Button::new("show-cards")
-                .label(label("Cards", "Fiches"))
+                .label(label("Books", "Livres"))
                 .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
             cards,
             Height::Small,
@@ -170,7 +170,7 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         ))
         .child(theme::segment(
             Button::new("show-all")
-                .label(label("All audio", "Tous les audios"))
+                .label(label("Files", "Fichiers"))
                 .on_click(cx.listener(|v, _, _, cx| v.browse(Some(String::new()), cx))),
             view.library_card.as_deref() == Some(""),
             Height::Small,
