@@ -57,6 +57,15 @@ async fn send_transport(
     let (client, mut events) = AsyncClient::new(options, 8);
     let prefix = format!("device/{}", device.id);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    // Card replies have no action discriminator. Waiting for a matching
+    // response would hold the per-device lock until the entire deadline expires.
+    let send_only = matches!(
+        command,
+        PlayerCommand::Start { .. }
+            | PlayerCommand::Stop
+            | PlayerCommand::Pause
+            | PlayerCommand::Resume
+    );
     let mut sent = false;
     let mut queued = false;
 
@@ -79,7 +88,7 @@ async fn send_transport(
             Ok(Ok(event)) => event,
         };
         match event {
-            Event::Incoming(Packet::ConnAck(_)) => {
+            Event::Incoming(Packet::ConnAck(_)) if !send_only => {
                 client
                     .subscribe(format!("{prefix}/response"), QoS::AtMostOnce)
                     .await
@@ -93,7 +102,7 @@ async fn send_transport(
                     .await
                     .map_err(|_| Failure::Connection)?;
             }
-            Event::Incoming(Packet::SubAck(_)) if !queued => {
+            Event::Incoming(Packet::ConnAck(_) | Packet::SubAck(_)) if !queued => {
                 client
                     .publish(
                         format!("{prefix}/command/{suffix}"),
@@ -106,6 +115,11 @@ async fn send_transport(
                 queued = true;
             }
             Event::Outgoing(Outgoing::Publish(_)) if queued => {
+                // rumqttc reports this event after flushing the transport.
+                // Delivery to the physical player remains unconfirmed.
+                if send_only {
+                    return Ok(CommandResult::Sent);
+                }
                 sent = true;
             }
             Event::Incoming(Packet::Publish(p)) => {
@@ -308,6 +322,63 @@ mod transport_tests {
         wire.extend(body);
         stream.write_all(&wire).await.unwrap();
     }
+    #[tokio::test]
+    async fn consecutive_card_controls_flush_without_waiting_for_replies() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let device = Device {
+            id: DeviceId::new("x").unwrap(),
+            name: "Test".into(),
+            online: true,
+            firmware: None,
+            product: None,
+            extra: Default::default(),
+        };
+        let broker = tokio::spawn(async move {
+            for action in ["start", "pause", "resume", "stop"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert_eq!(packet(&mut stream).await.0 >> 4, 1);
+                stream.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+                let (header, body) = packet(&mut stream).await;
+                assert_eq!(header, 0x30);
+                let n = u16::from_be_bytes([body[0], body[1]]) as usize;
+                assert_eq!(
+                    &body[2..2 + n],
+                    format!("device/x/command/card/{action}").as_bytes()
+                );
+                // No response. The sender must finish without a timeout or a broker disconnect.
+                assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0);
+            }
+        });
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for command in [
+                PlayerCommand::Start {
+                    card: CardId::new("card-one").unwrap(),
+                    chapter: None,
+                    track: None,
+                    seconds: 0,
+                },
+                PlayerCommand::Pause,
+                PlayerCommand::Resume,
+                PlayerCommand::Stop,
+            ] {
+                let options = MqttOptions::new("DASHx", "127.0.0.1", port);
+                assert!(matches!(
+                    send_transport(&device, &command, options).await.unwrap(),
+                    CommandResult::Sent
+                ));
+            }
+            broker.await.unwrap();
+        })
+        .await
+        .unwrap();
+        eprintln!(
+            "Four consecutive local playback commands completed in {:?}",
+            start.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn real_transport_ignores_other_command_and_retained_or_unrelated_observations() {
         for command in [PlayerCommand::Reboot, PlayerCommand::Status] {

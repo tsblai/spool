@@ -152,7 +152,6 @@ pub struct DevicePanel {
     light: Option<usize>,
     timer: Option<u32>,
     night: bool,
-    paused: bool,
     volume_set: bool,
     more_open: bool,
     loading: bool,
@@ -224,7 +223,6 @@ impl DevicePanel {
             light: None,
             timer: None,
             night: false,
-            paused: false,
             volume_set: false,
             more_open: false,
             loading: false,
@@ -247,26 +245,6 @@ impl DevicePanel {
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let service = self.service.clone();
         let rt = self.runtime.clone();
-        // Pause and resume change the button only once the player confirms them.
-        let paused_after = if matches!(
-            &command,
-            Command::Player {
-                command: PlayerCommand::Pause,
-                ..
-            }
-        ) {
-            Some(true)
-        } else if matches!(
-            &command,
-            Command::Player {
-                command: PlayerCommand::Resume,
-                ..
-            }
-        ) {
-            Some(false)
-        } else {
-            None
-        };
         self.status = tr!("Connexion au lecteur…").into();
         self.tasks.push(cx.spawn(async move |weak, cx| {
             let r = rt
@@ -354,15 +332,6 @@ impl DevicePanel {
                         };
                     }
                     Ok(Ok(Reply::Player(result))) => {
-                        if let Some(paused) = paused_after
-                            && matches!(
-                                result,
-                                yoto_infra::players::CommandResult::Accepted
-                                    | yoto_infra::players::CommandResult::Observed { .. }
-                            )
-                        {
-                            v.paused = paused;
-                        }
                         v.status = match result {
                             yoto_infra::players::CommandResult::Sent => {
                                 tr!("Commande envoyée ; effet non confirmé.").into()
@@ -449,7 +418,6 @@ impl DevicePanel {
         self.status = tr!("Lecture des réglages du lecteur…").into();
     }
     pub fn start(&mut self, card: CardId, cx: &mut Context<Self>) {
-        self.paused = false;
         self.player(
             PlayerCommand::Start {
                 card,
@@ -772,7 +740,6 @@ impl DevicePanel {
             )
         };
         let playable = self.card.clone();
-        let paused = self.paused;
         let level = self.volume.read(cx).value().start().round() as u8;
         let mut card = theme::card()
             .gap(px(14.))
@@ -803,43 +770,45 @@ impl DevicePanel {
                         )
                         .flex_1(),
                     )
-                    .child(theme::round(
-                        Button::new("device-pause")
-                            .icon(if paused {
-                                IconName::Play
-                            } else {
-                                IconName::Pause
-                            })
-                            .accessibility_label(if paused {
-                                tr!("Reprendre la lecture")
-                            } else {
-                                tr!("Mettre en pause")
-                            })
-                            .tooltip(if paused {
-                                tr!("Reprendre")
-                            } else {
-                                tr!("Pause")
-                            })
-                            .on_click(cx.listener(|p, _, _, cx| {
-                                let command = if p.paused {
-                                    PlayerCommand::Resume
-                                } else {
-                                    PlayerCommand::Pause
-                                };
-                                p.player(command, cx);
-                            })),
-                        Look::Outline,
-                        48.,
-                        false,
-                        cx,
-                    ))
+                    // Both actions stay available even when another controller changes playback.
+                    .children(
+                        [
+                            (
+                                "device-pause",
+                                IconName::Pause,
+                                tr!("Mettre en pause"),
+                                PlayerCommand::Pause,
+                            ),
+                            (
+                                "device-resume",
+                                IconName::Play,
+                                tr!("Reprendre la lecture"),
+                                PlayerCommand::Resume,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, icon, label, command)| {
+                            theme::round(
+                                Button::new(id)
+                                    .icon(icon)
+                                    .accessibility_label(label)
+                                    .tooltip(label)
+                                    .on_click(cx.listener(move |p, _, _, cx| {
+                                        p.player(command.clone(), cx)
+                                    })),
+                                Look::Outline,
+                                48.,
+                                false,
+                                cx,
+                            )
+                        }),
+                    )
                     .child(theme::round(
                         Button::new("device-stop")
                             .icon(IconName::Square)
                             .accessibility_label(tr!("Arrêter la lecture"))
                             .tooltip(tr!("Arrêter"))
                             .on_click(cx.listener(|p, _, _, cx| {
-                                p.paused = false;
                                 p.player(PlayerCommand::Stop, cx);
                             })),
                         Look::Outline,
