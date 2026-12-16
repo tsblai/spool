@@ -113,15 +113,18 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     let family = theme::family_for(&key);
                     theme::card()
                         .id(element_id("library-card", &key))
-                        .w(px(238.))
-                        .min_h(px(188.))
-                        .justify_between()
+                        .w(px(268.))
+                        .min_h(px(108.))
+                        .p(px(14.))
+                        .flex_row()
+                        .items_center()
                         .cursor_pointer()
                         .hover(move |style| style.bg(theme::c(family.soft)))
                         .on_click(cx.listener(move |v, _, _, cx| v.browse(Some(key.clone()), cx)))
                         .child(
                             div()
-                                .w_full()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -137,7 +140,8 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.))
+                                        .flex_wrap()
+                                        .gap_x(px(8.))
                                         .child(theme::heading(card.kind, 11.5))
                                         .child(
                                             theme::meta(format!(
@@ -148,10 +152,10 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                         ),
                                 ),
                         )
-                        .child(div().flex().justify_center().child(if let Some(m) = icon {
-                            view.media_icon_tile(m.id, m.icon.as_ref(), 72., 16., cx)
+                        .child(div().flex_shrink_0().child(if let Some(m) = icon {
+                            view.media_icon_tile(m.id, m.icon.as_ref(), 64., 14., cx)
                         } else {
-                            theme::thumbnail(&card.key, 72., 16.)
+                            theme::thumbnail(&card.key, 64., 14.)
                         }))
                 })),
         )
