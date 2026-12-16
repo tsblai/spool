@@ -235,15 +235,19 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 }
 pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mut row = div().flex().items_center().gap(px(10.)).flex_wrap();
-    let cards = view.library_card.is_none();
-    row = row.child(theme::segment(
-        Button::new("show-cards")
-            .label(label("Books", "Livres"))
-            .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
-        cards,
-        Height::Small,
-        cx,
-    ));
+    if view.library_card.is_some() {
+        row = row.child(theme::round(
+            Button::new("show-cards")
+                .icon(IconName::ChevronLeft)
+                .tooltip(label("Back to library", "Retour à la bibliothèque"))
+                .accessibility_label(label("Back to library", "Retour à la bibliothèque"))
+                .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
+            Look::Ghost,
+            32.,
+            false,
+            cx,
+        ));
+    }
     if let Some(key) = &view.library_card
         && let Some(card) = view
             .search_index

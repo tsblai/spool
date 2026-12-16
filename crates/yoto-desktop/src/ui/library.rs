@@ -324,7 +324,13 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 .gap(px(16.))
                 .child(header)
                 .children((count > 0).then(|| library_controls(view, cx)))
-                .children((count > 0).then(|| library_cards::nav(view, cx)))
+                .children(
+                    (count > 0
+                        && (view.library_card.is_some()
+                            || !view.selected_media_set.is_empty()
+                            || view.selected_media.is_some()))
+                    .then(|| library_cards::nav(view, cx)),
+                )
                 .when(
                     view.rescan_book.is_some() && view.library_card == view.rescan_book,
                     |d| d.child(theme::note(view.podcast_status.clone())),
