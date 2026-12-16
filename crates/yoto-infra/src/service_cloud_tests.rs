@@ -643,3 +643,63 @@ async fn edits_after_yoto_finishes_processing_the_card_confirm_by_themselves() {
     draft.title = "Chansons du matin".into();
     assert!(matches!(edit(draft).await, JobState::Conflict { .. }));
 }
+
+#[tokio::test]
+async fn radio_station_create_and_lookup() -> Result<()> {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let (service, account) = fixture(root.path().join("profile"), server.uri());
+    service
+        .execute(Command::SelectAccount(account.clone()))
+        .await?;
+    let saved = Arc::new(Mutex::new(serde_json::Value::Null));
+    let card = saved.clone();
+    Mock::given(method("POST"))
+        .and(path("/content"))
+        .respond_with(move |req: &Request| {
+            let mut doc: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            doc["cardId"] = serde_json::json!("radio-1");
+            *card.lock().unwrap() = doc;
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"card":{"cardId":"radio-1"}}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/content/radio-1"))
+        .respond_with(move |_: &Request| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"card":saved.lock().unwrap().clone()}))
+        })
+        .mount(&server)
+        .await;
+    let url = "https://ice6.somafm.com/indiepop-128-aac";
+    let (_, job) = operation(
+        service
+            .execute(Command::CreateStation {
+                account: account.clone(),
+                title: "Indie Pop".into(),
+                format: AudioFormat::Aac,
+                url: url.into(),
+            })
+            .await?,
+    );
+    service.run_job(service.job(job)?).await;
+    let state = service.job(job)?.state;
+    assert!(matches!(state, JobState::Completed { .. }), "{state:?}");
+    let snapshot = service.snapshot()?;
+    let binding = &snapshot.bindings[0];
+    let data = service
+        .execute(Command::RadioTracks {
+            account,
+            card: binding.card.clone(),
+        })
+        .await?
+        .into_data()?;
+    let rows: Vec<crate::api::RadioTrack> = serde_json::from_value(data).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].url, url);
+    assert_eq!(rows[0].title, "Indie Pop");
+    Ok(())
+}

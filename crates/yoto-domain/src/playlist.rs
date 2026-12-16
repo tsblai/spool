@@ -161,6 +161,27 @@ pub struct Playlist {
     pub content_extra: Extra,
 }
 impl Playlist {
+    pub fn stream(title: String, url: String, format: AudioFormat) -> Result<Self> {
+        let mut draft = Self::new(title.clone())?;
+        draft.chapters.push(Chapter {
+            id: ChapterId::new(),
+            key: ChapterKey::fresh(),
+            title: title.clone(),
+            icon: None,
+            extra: Extra::new(),
+            tracks: vec![Track {
+                events: None,
+                id: TrackId::new(),
+                key: TrackKey::fresh(),
+                title,
+                icon: None,
+                media: TrackMedia::Stream { url, format },
+                extra: Extra::new(),
+            }],
+        });
+        Ok(draft)
+    }
+
     pub fn new(title: String) -> Result<Self> {
         Rules::title(&title)?;
         Ok(Self {

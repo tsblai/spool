@@ -1483,3 +1483,75 @@ pub fn patch_device_config(
     }
     Ok(wire::DeviceConfigWrite::new(config, patch.name.clone()))
 }
+
+/// Only streaming tracks, with the wire keys needed to start a specific station.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RadioTrack {
+    pub chapter: ChapterKey,
+    pub track: TrackKey,
+    pub title: String,
+    pub url: String,
+}
+
+pub fn radio_tracks(document: &Value) -> Vec<RadioTrack> {
+    let mut found = Vec::new();
+    for chapter in document
+        .pointer("/content/chapters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for track in chapter["tracks"].as_array().into_iter().flatten() {
+            if track["type"] != "stream" {
+                continue;
+            }
+            let (Some(c), Some(t), Some(url)) = (
+                chapter["key"].as_str(),
+                track["key"].as_str(),
+                track["trackUrl"].as_str(),
+            ) else {
+                continue;
+            };
+            let (Ok(chapter), Ok(key)) = (ChapterKey::new(c), TrackKey::new(t)) else {
+                continue;
+            };
+            found.push(RadioTrack {
+                chapter,
+                track: key,
+                title: track["title"].as_str().unwrap_or_default().to_owned(),
+                url: url.to_owned(),
+            });
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod radio_tests {
+    use super::*;
+    #[test]
+    fn station_wire_roundtrip() -> Result<()> {
+        for format in [AudioFormat::Mp3, AudioFormat::Aac] {
+            let url = "https://ice6.somafm.com/groovesalad-128-mp3";
+            let mut draft = Playlist::stream("Groove Salad".into(), url.into(), format)?;
+            draft.fit_wire_keys();
+            let doc = write_playlist(
+                &draft,
+                &AccountId::new("test")?,
+                &[],
+                &Default::default(),
+                None,
+            )?;
+            let tracks = radio_tracks(&doc);
+            assert_eq!(tracks.len(), 1, "{doc}");
+            assert_eq!(tracks[0].url, url);
+            assert_eq!(tracks[0].chapter, draft.chapters[0].key);
+            assert_eq!(tracks[0].track, draft.chapters[0].tracks[0].key);
+            assert_eq!(
+                doc["content"]["chapters"][0]["tracks"][0]["format"],
+                format.wire()
+            );
+        }
+        Ok(())
+    }
+}

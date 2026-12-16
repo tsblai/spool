@@ -125,6 +125,7 @@ impl Rules {
 pub enum Route {
     Library,
     Playlists,
+    Radio,
     Imports,
     Players,
     Account,
@@ -133,6 +134,7 @@ impl Route {
     pub const ALL: &[Self] = &[
         Self::Library,
         Self::Playlists,
+        Self::Radio,
         Self::Imports,
         Self::Players,
         Self::Account,
@@ -141,6 +143,7 @@ impl Route {
         match self {
             Self::Library => "Médiathèque",
             Self::Playlists => "Playlists",
+            Self::Radio => "Radio",
             Self::Imports => "Imports",
             Self::Players => "Lecteurs",
             Self::Account => "Paramètres",

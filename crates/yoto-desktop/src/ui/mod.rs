@@ -10,6 +10,7 @@ mod library_cards;
 mod pixelart;
 mod playback;
 mod players;
+mod radio;
 mod reconciliation;
 mod servers;
 mod theme;
@@ -47,6 +48,7 @@ pub struct AppView {
     archive_url: Entity<InputState>,
     vault_title: Entity<InputState>,
     servers: servers::Panel,
+    radio: radio::Panel,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
     rescan_book: Option<String>,
@@ -108,6 +110,9 @@ impl AppView {
         if route == Route::Account && self.route != route && crate::podcast::minuspod::configured()
         {
             self.server_action(servers::Action::Refresh, cx);
+        }
+        if route == Route::Radio && self.route != route && !self.radio.loaded {
+            self.refresh_radio(cx);
         }
         self.route = route;
         self.error = None;
@@ -208,6 +213,7 @@ impl AppView {
             job_page: None,
             job_offset: 0,
             servers: servers::Panel::new(window, cx),
+            radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
             import_tab: imports::ImportTab::Podcast,
             archive_url: cx
@@ -312,6 +318,12 @@ impl AppView {
         self.playlist_icon_choices = playlist_icon_choices;
         self.playlist_rows = playlist_rows;
         self.snapshot = snapshot;
+        if account_changed {
+            self.radio.reset();
+            if self.route == Route::Radio {
+                self.refresh_radio(cx);
+            }
+        }
         self.revisions = revisions;
         if self
             .library_card
@@ -487,6 +499,11 @@ impl AppView {
         if connecting {
             self.connecting = true;
         }
+        let station = if let Command::CreateStation { account, url, .. } = &command {
+            Some((account.clone(), url.clone()))
+        } else {
+            None
+        };
         let progress = command_status(&command);
         if matches!(
             &command,
@@ -558,6 +575,11 @@ impl AppView {
                 _ => None,
             };
             let _ = weak.update(cx, |view, cx| {
+                if let Some((account, url)) = &station
+                    && view.snapshot.active_account.as_ref() == Some(account)
+                {
+                    view.radio.saving.remove(url);
+                }
                 if creating_playlist {
                     view.creating_playlist = false;
                 }
@@ -1282,6 +1304,7 @@ impl Render for AppView {
         let body = match self.route {
             Route::Library => library::render(self, window, cx),
             Route::Playlists => editor::render(self, window, cx),
+            Route::Radio => radio::render(self, cx),
             Route::Imports => imports::render(self, window, cx),
             Route::Players => players::render(self, window, cx),
             Route::Account => account::render(self, cx),
@@ -1372,6 +1395,7 @@ fn route_style(route: Route) -> (&'static theme::Family, gpui_kit::assets::IconN
     match route {
         Route::Library => (&theme::PEACH, IconName::Music),
         Route::Playlists => (&theme::LILAC, IconName::ListMusic),
+        Route::Radio => (&theme::MINT, IconName::Radio),
         Route::Imports => (&theme::BUTTER, IconName::Download),
         Route::Players => (&theme::SKY, IconName::Speaker),
         Route::Account => (&theme::MINT, IconName::Settings2),
@@ -1413,7 +1437,7 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
             Route::Library => view.book_count,
             Route::Playlists => view.playlist_rows.len(),
             Route::Imports => active_jobs(&view.snapshot),
-            Route::Players | Route::Account => 0,
+            Route::Radio | Route::Players | Route::Account => 0,
         };
         let surface = if active {
             theme::c(theme::SURFACE)
@@ -1655,7 +1679,9 @@ fn element_id(label: &str, id: impl std::fmt::Display) -> ElementId {
 /// background lookups (waveform, preview) must not claim anything was saved.
 fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
     Some(match command {
-        Command::RememberPodcast { .. }
+        Command::CreateStation { .. } => ("Adding station to Yoto…", "Station queued"),
+        Command::RadioTracks { .. }
+        | Command::RememberPodcast { .. }
         | Command::MissingEpisodes { .. }
         | Command::RestoreEpisode { .. } => return None,
         Command::AssignBook { .. } => ("Updating Album tags…", "Files moved to book"),

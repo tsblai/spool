@@ -288,3 +288,19 @@ While a Library track is playing or paused, the bottom bar stays available
 across views. Click its title to return to the book. Use the slider or
 15-second skips to move within a track. Previous and Next follow the book’s
 visible track order when playback began. Stop clears the player.
+
+## Radio
+
+Open **Radio** above **Imports** to search [Radio Browser](https://www.radio-browser.info/)
+by station name. Search works before sign-in. It sends the name to the public
+directory. Spool shows working directory entries marked as direct HTTPS MP3
+or AAC streams and excludes HLS and playlist links. Stations can change their
+streams or restrict listening by location.
+
+**Add to Yoto** creates a Make Your Own card with one
+[streaming track](https://yoto.dev/myo/streaming-tracks/) in the connected
+account. The player needs internet access. **My Yoto stations** lists stream
+tracks from that account’s Make Your Own cards, including tracks in mixed
+playlists. Select an online player and click **Play** beside a station.
+**Stop** stops playback on the selected device. **Edit card** opens the
+playlist editor. Use **Refresh** to pick up account or player changes.

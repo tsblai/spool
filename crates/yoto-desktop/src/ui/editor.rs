@@ -3637,27 +3637,7 @@ impl PlaylistEditor {
     }
     fn add_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.stream.read(cx).value().to_string();
-        if let Ok(mut p) = Playlist::new(tr!("Streaming").into()) {
-            let track = Track {
-                events: None,
-                id: TrackId::new(),
-                key: TrackKey::fresh(),
-                title: tr!("Streaming").into(),
-                icon: None,
-                media: TrackMedia::Stream {
-                    url,
-                    format: AudioFormat::Mp3,
-                },
-                extra: Extra::new(),
-            };
-            p.chapters.push(Chapter {
-                id: ChapterId::new(),
-                key: ChapterKey::fresh(),
-                title: tr!("Streaming").into(),
-                icon: None,
-                tracks: vec![track],
-                extra: Extra::new(),
-            });
+        if let Ok(p) = Playlist::stream(tr!("Streaming").into(), url, AudioFormat::Mp3) {
             self.draft.chapters.extend(p.chapters);
             self.refresh_inputs(window, cx);
             self.changed(Change::Discrete, cx);

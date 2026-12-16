@@ -178,6 +178,7 @@ pub mod labels {
         match route {
             Route::Library => tr!("Médiathèque"),
             Route::Playlists => tr!("Playlists"),
+            Route::Radio => "Radio",
             Route::Imports => tr!("Imports"),
             Route::Players => tr!("Lecteurs"),
             Route::Account => tr!("Paramètres"),

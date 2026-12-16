@@ -170,6 +170,16 @@ pub enum Command {
     Sync(AccountId),
     RefreshPlaylists(AccountId),
     RefreshIcons(AccountId),
+    RadioTracks {
+        account: AccountId,
+        card: CardId,
+    },
+    CreateStation {
+        account: AccountId,
+        title: String,
+        url: String,
+        format: AudioFormat,
+    },
     CreateYotoPlaylist {
         account: AccountId,
         title: String,
@@ -990,6 +1000,8 @@ impl Service {
             | Command::RefreshIcons(a)
             | Command::FamilyImages(a) => Some(a.clone()),
             Command::StoreIconCover { account, .. }
+            | Command::RadioTracks { account, .. }
+            | Command::CreateStation { account, .. }
             | Command::CreateYotoPlaylist { account, .. }
             | Command::UpdateYotoPlaylist { account, .. }
             | Command::AddYotoMedia { account, .. }
@@ -1183,7 +1195,8 @@ impl Service {
         // Durable per-playlist journal exclusion takes over after a write is queued.
         let _cloud_mutation = if matches!(
             &command,
-            Command::CreateYotoPlaylist { .. }
+            Command::CreateStation { .. }
+                | Command::CreateYotoPlaylist { .. }
                 | Command::UpdateYotoPlaylist { .. }
                 | Command::AddYotoMedia { .. }
                 | Command::DuplicateYotoPlaylist { .. }
@@ -1372,6 +1385,24 @@ impl Service {
                 media,
                 collection,
             } => self.store_icon_cover(&account, &media, collection).await,
+            Command::RadioTracks { account, card } => {
+                let token = self.auth.access(&account, Scope::UserContentView).await?;
+                let doc = self.api.card(&token, &card).await?;
+                Ok(Reply::Data(
+                    serde_json::to_value(crate::api::radio_tracks(&doc)).map_err(storage)?,
+                ))
+            }
+            Command::CreateStation {
+                account,
+                title,
+                url,
+                format,
+            } => {
+                let draft = Playlist::stream(title, url, format)?;
+                crate::api::write_playlist(&draft, &account, &[], &Default::default(), None)?;
+                self.auth.access(&account, Scope::UserContentManage).await?;
+                self.enqueue_cloud(account, draft, CloudPlaylistWrite::Create)
+            }
             Command::CreateYotoPlaylist { account, title } => {
                 self.auth.access(&account, Scope::UserContentManage).await?;
                 self.enqueue_cloud(account, Playlist::new(title)?, CloudPlaylistWrite::Create)
@@ -1959,6 +1990,8 @@ impl Service {
             | Command::RefreshPlaylists(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::RadioTracks { .. }
+            | Command::CreateStation { .. }
             | Command::CreateYotoPlaylist { .. }
             | Command::UpdateYotoPlaylist { .. }
             | Command::AddYotoMedia { .. }
@@ -2532,6 +2565,8 @@ impl Service {
             | Command::RefreshPlaylists(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::RadioTracks { .. }
+            | Command::CreateStation { .. }
             | Command::CreateYotoPlaylist { .. }
             | Command::UpdateYotoPlaylist { .. }
             | Command::AddYotoMedia { .. }
