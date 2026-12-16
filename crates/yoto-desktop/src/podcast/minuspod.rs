@@ -26,6 +26,140 @@ pub fn configured() -> bool {
     config_path().is_some_and(|p| p.is_file())
 }
 
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Community {
+    pub consent: Option<String>,
+    pub frequency: String,
+    pub community_patterns_matching_enabled: bool,
+    pub last_success_at: Option<String>,
+}
+pub struct Status {
+    pub url: String,
+    pub community: Community,
+    pub provider: String,
+}
+impl MinusPod {
+    fn base(&self) -> &str {
+        self.feed.strip_suffix("/api/v1/feeds/spool").unwrap()
+    }
+    pub fn saved_url() -> Option<String> {
+        Self::saved().ok().map(|api| api.base().to_owned())
+    }
+    fn candidate(url: &str, token: &str) -> Result<Self> {
+        let url = url.trim().trim_end_matches('/');
+        if token.trim().is_empty() {
+            let saved = Self::saved().context("Enter an API token")?;
+            ensure!(
+                url == saved.base(),
+                "Enter a new token when changing servers"
+            );
+            return Ok(saved);
+        }
+        Self::from_json(&serde_json::to_vec(
+            &serde_json::json!({"url":url,"token":token.trim()}),
+        )?)
+    }
+    fn persist(&self, path: &Path) -> Result<()> {
+        let dir = path.parent().context("Missing configuration directory")?;
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        serde_json::to_writer(
+            &mut tmp,
+            &serde_json::json!({"url":self.base(),"token":self.token}),
+        )?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+    fn endpoint(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client
+            .request(method, format!("{}/api/v1/{path}", self.base()))
+            .bearer_auth(&self.token)
+            .timeout(Duration::from_secs(15))
+    }
+    async fn community(&self) -> Result<Community> {
+        Ok(
+            Self::send(self.endpoint(Method::GET, "settings/community-sync"))
+                .await?
+                .json()
+                .await?,
+        )
+    }
+    async fn status(&self) -> Result<Status> {
+        let community = self.community().await?;
+        let settings: Value = Self::send(self.endpoint(Method::GET, "settings"))
+            .await?
+            .json()
+            .await?;
+        let provider = settings["llmProvider"]["value"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        Ok(Status {
+            url: self.base().into(),
+            community,
+            provider,
+        })
+    }
+    pub async fn save_connection(url: String, token: String) -> Result<Status> {
+        let api = Self::candidate(&url, &token)?;
+        api.verify().await?;
+        let status = api.status().await?;
+        api.persist(&config_path().context("No configuration directory")?)?;
+        Ok(status)
+    }
+    pub async fn inspect() -> Result<Status> {
+        Self::connect().await?.status().await
+    }
+    async fn apply(&self, changes: &Community) -> Result<()> {
+        let current = self.community().await?;
+        ensure!(
+            current.consent.as_deref() != Some("contribute"),
+            "Manage contribution settings in MinusPod"
+        );
+        let mut body = serde_json::json!({
+            "frequency":changes.frequency,
+            "communityPatternsMatchingEnabled":changes.community_patterns_matching_enabled
+        });
+        if let Some(consent) = &changes.consent {
+            ensure!(
+                matches!(consent.as_str(), "receive" | "neither"),
+                "Manage contribution settings in MinusPod"
+            );
+            body["consent"] = serde_json::json!(consent);
+        }
+        Self::send(
+            self.endpoint(Method::PUT, "settings/community-sync")
+                .json(&body),
+        )
+        .await?;
+        Ok(())
+    }
+    pub async fn configure(expected: String, changes: Option<Community>) -> Result<Status> {
+        let api = Self::connect().await?;
+        ensure!(
+            api.base() == expected,
+            "Server changed. Refresh before continuing."
+        );
+        if let Some(changes) = changes {
+            api.apply(&changes).await?;
+        } else {
+            Self::send(
+                api.endpoint(Method::POST, "community-patterns/sync")
+                    .json(&serde_json::json!({"full":false})),
+            )
+            .await?;
+        }
+        api.status().await
+    }
+}
 impl MinusPod {
     fn from_json(bytes: &[u8]) -> Result<Self> {
         let config: Value =
@@ -58,7 +192,7 @@ impl MinusPod {
             token,
         })
     }
-    pub async fn connect() -> Result<Self> {
+    fn saved() -> Result<Self> {
         let path = config_path().context("Missing configuration directory")?;
         let f =
             std::fs::File::open(&path).context("Configure ~/.config/spool/minuspod.json first")?;
@@ -72,18 +206,29 @@ impl MinusPod {
         }
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut &f, &mut bytes)?;
-        let api = Self::from_json(&bytes)?;
-        let info: Value = Self::send(api.request(Method::GET, ""))
-            .await?
-            .json()
-            .await?;
+        Self::from_json(&bytes)
+    }
+    pub async fn connect() -> Result<Self> {
+        let api = Self::saved()?;
+        api.verify().await?;
+        Ok(api)
+    }
+    async fn verify(&self) -> Result<()> {
+        let info: Value = Self::send(
+            self.request(Method::GET, "")
+                .timeout(Duration::from_secs(15)),
+        )
+        .await?
+        .json()
+        .await?;
         ensure!(
             info["feedType"] == "local"
                 && info["slug"] == "spool"
-                && info["passthroughEnabled"] != true,
+                && info["passthroughEnabled"] != true
+                && info["skipAdDetection"] != true,
             "MinusPod needs a local feed named spool with processing enabled"
         );
-        Ok(api)
+        Ok(())
     }
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         self.client
@@ -295,6 +440,53 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn service_settings_roundtrip() -> Result<()> {
+        use serde_json::json;
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{body_json, header, method, path},
+        };
+        let server = MockServer::start().await;
+        let api = MinusPod::candidate(&server.uri(), "mp_example")?;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("minuspod.json");
+        api.persist(&file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(
+            MinusPod::from_json(&std::fs::read(&file)?)?.base(),
+            server.uri()
+        );
+        for (endpoint, body) in [
+            (
+                "feeds/spool",
+                json!({"feedType":"local","slug":"spool","processingMode":"standard"}),
+            ),
+            ("settings", json!({"llmProvider":{"value":"none"}})),
+            (
+                "settings/community-sync",
+                json!({"consent":"receive","frequency":"daily","communityPatternsMatchingEnabled":true,"lastSuccessAt":null}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/{endpoint}")))
+                .and(header("authorization", "Bearer mp_example"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        api.verify().await?;
+        let mut status = api.status().await?;
+        assert_eq!(status.provider, "none");
+        status.community.frequency = "weekly".into();
+        Mock::given(method("PUT")).and(path("/api/v1/settings/community-sync")).and(body_json(json!({"consent":"receive","frequency":"weekly","communityPatternsMatchingEnabled":true}))).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
+        api.apply(&status.community).await?;
+        Ok(())
+    }
     #[test]
     fn requires_private_or_tls_endpoint() {
         for url in [

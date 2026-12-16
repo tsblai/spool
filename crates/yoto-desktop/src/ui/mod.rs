@@ -10,6 +10,7 @@ mod library_cards;
 mod pixelart;
 mod players;
 mod reconciliation;
+mod servers;
 mod theme;
 mod transfer;
 mod trim;
@@ -43,6 +44,7 @@ pub struct AppView {
     import_tab: imports::ImportTab,
     archive_url: Entity<InputState>,
     vault_title: Entity<InputState>,
+    servers: servers::Panel,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
     rescan_book: Option<String>,
@@ -100,6 +102,10 @@ impl AppView {
             self.flush_playlists(cx);
         }
         let entering_playlists = self.route != Route::Playlists && route == Route::Playlists;
+        if route == Route::Account && self.route != route && crate::podcast::minuspod::configured()
+        {
+            self.server_action(servers::Action::Refresh, cx);
+        }
         self.route = route;
         self.error = None;
         self.status = tr!("Prêt.").into();
@@ -197,6 +203,7 @@ impl AppView {
             search_index,
             job_page: None,
             job_offset: 0,
+            servers: servers::Panel::new(window, cx),
             podcast_strip_ads: false,
             import_tab: imports::ImportTab::Podcast,
             archive_url: cx
@@ -1359,7 +1366,7 @@ fn route_style(route: Route) -> (&'static theme::Family, gpui_kit::assets::IconN
         Route::Playlists => (&theme::LILAC, IconName::ListMusic),
         Route::Imports => (&theme::BUTTER, IconName::Download),
         Route::Players => (&theme::SKY, IconName::Speaker),
-        Route::Account => (&theme::MINT, IconName::User),
+        Route::Account => (&theme::MINT, IconName::Settings2),
     }
 }
 /// Jobs a parent is still waiting on, shown as the Imports counter.
@@ -1475,7 +1482,12 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
             tr!("Connecté"),
             true,
         ),
-        None => ("?".into(), tr!("Compte").into(), tr!("Non connecté"), false),
+        None => (
+            "?".into(),
+            tr!("Paramètres").into(),
+            tr!("Non connecté"),
+            false,
+        ),
     };
     let account_card = Button::new("sidebar-account")
         .custom(

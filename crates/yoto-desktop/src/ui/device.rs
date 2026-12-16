@@ -1164,7 +1164,7 @@ impl DevicePanel {
         }
         if !advanced {
             return card.child(theme::note(
-                tr!("Les raccourcis et les commandes techniques du lecteur s’affichent avec le « Mode avancé », dans « Compte »."),
+                tr!("Les raccourcis et les commandes techniques du lecteur s’affichent avec le « Mode avancé », dans « Paramètres »."),
             ));
         }
         card = card

@@ -41,7 +41,7 @@ pub fn failure_text(failure: &Failure) -> String {
             tr!("Pas de connexion Internet. Vérifiez votre réseau puis réessayez.").into()
         }
         Failure::Authentication => {
-            tr!("Connectez votre compte Yoto dans « Compte » pour continuer.").into()
+            tr!("Connectez votre compte Yoto dans « Paramètres » pour continuer.").into()
         }
         Failure::Permission(message) => {
             known(message).unwrap_or_else(|| permission_denied().into())
@@ -180,7 +180,7 @@ pub mod labels {
             Route::Playlists => tr!("Playlists"),
             Route::Imports => tr!("Imports"),
             Route::Players => tr!("Lecteurs"),
-            Route::Account => tr!("Compte"),
+            Route::Account => tr!("Paramètres"),
         }
     }
     pub fn remote_collection(collection: RemoteCollection) -> &'static str {
@@ -367,7 +367,7 @@ pub mod connect {
     }
 }
 
-/// « Autre médiathèque » in « Compte » (advanced mode).
+/// « Autre médiathèque » in « Paramètres » (advanced mode).
 pub mod other_library {
     pub fn title() -> &'static str {
         tr!("Autre médiathèque")
@@ -514,7 +514,7 @@ pub mod library_transfer {
     }
     pub fn imported(path: &str) -> String {
         tr!(
-            "Médiathèque importée dans « {path} ». Ouvrez-la pour la retrouver ; reconnectez ensuite votre compte Yoto dans « Compte ».",
+            "Médiathèque importée dans « {path} ». Ouvrez-la pour la retrouver ; reconnectez ensuite votre compte Yoto dans « Paramètres ».",
             path = path
         )
     }
@@ -926,7 +926,7 @@ mod tests {
         ));
         assert!(image.contains("serveur d’images") && image.contains("403"));
         assert!(!image.contains("connexion Internet"));
-        assert!(failure_text(&Failure::Authentication).contains("Compte"));
+        assert!(failure_text(&Failure::Authentication).contains("Paramètres"));
         assert!(
             failure_text(&Failure::RateLimit {
                 retry_after_seconds: 30

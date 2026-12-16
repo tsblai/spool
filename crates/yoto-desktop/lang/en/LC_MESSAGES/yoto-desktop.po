@@ -62,12 +62,12 @@ msgstr ""
 "If the problem continues, reinstall the app from GitHub Releases."
 
 #: src/ui/account.rs
-msgid "Compte et synchronisation"
-msgstr "Account and sync"
+msgid "Paramètres de Spool"
+msgstr "Spool settings"
 
 #: src/ui/account.rs
-msgid "Votre collection personnelle, sur cet ordinateur et dans votre compte."
-msgstr "Your personal collection, on this computer and in your account."
+msgid "Compte Yoto, médiathèque et services du serveur."
+msgstr "Yoto account, library and server services."
 
 #: src/ui/account.rs
 msgid "actualisé à l’instant"
@@ -661,10 +661,10 @@ msgstr ""
 #: src/ui/device.rs
 msgid ""
 "Les raccourcis et les commandes techniques du lecteur s’affichent avec le "
-"« Mode avancé », dans « Compte »."
+"« Mode avancé », dans « Paramètres »."
 msgstr ""
 "The player’s shortcuts and technical commands appear with “Advanced mode”, "
-"in “Account”."
+"in “Settings”."
 
 #: src/ui/device.rs
 msgid "Raccourcis"
@@ -1822,8 +1822,8 @@ msgid "Choisissez un profil existant contenant catalogue.db"
 msgstr "Choose an existing profile that contains catalogue.db"
 
 #: src/ui/mod.rs src/ui/wording.rs
-msgid "Compte"
-msgstr "Account"
+msgid "Paramètres"
+msgstr "Settings"
 
 #: src/ui/mod.rs
 msgid "Non connecté"
@@ -2531,8 +2531,8 @@ msgid "Pas de connexion Internet. Vérifiez votre réseau puis réessayez."
 msgstr "No internet connection. Check your network, then try again."
 
 #: src/ui/wording.rs
-msgid "Connectez votre compte Yoto dans « Compte » pour continuer."
-msgstr "Connect your Yoto account in “Account” to continue."
+msgid "Connectez votre compte Yoto dans « Paramètres » pour continuer."
+msgstr "Connect your Yoto account in “Settings” to continue."
 
 #: src/ui/wording.rs
 #, rust-format
@@ -3087,10 +3087,10 @@ msgstr "Library exported to “{path}”. Keep the recovery key safe."
 #, rust-format
 msgid ""
 "Médiathèque importée dans « {path} ». Ouvrez-la pour la retrouver ; "
-"reconnectez ensuite votre compte Yoto dans « Compte »."
+"reconnectez ensuite votre compte Yoto dans « Paramètres »."
 msgstr ""
 "Library imported to “{path}”. Open it to find it again, then reconnect your "
-"Yoto account in “Account”."
+"Yoto account in “Settings”."
 
 #: src/ui/wording.rs
 #, rust-format

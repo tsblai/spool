@@ -143,7 +143,7 @@ impl Route {
             Self::Playlists => "Playlists",
             Self::Imports => "Imports",
             Self::Players => "Lecteurs",
-            Self::Account => "Compte",
+            Self::Account => "Paramètres",
         }
     }
 }

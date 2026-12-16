@@ -98,7 +98,7 @@ filesystem and leaves a compatibility link. Close all Spool clients first.
 `YOTO_PROFILE` still overrides the location. Existing standalone downloads
 are left untouched.
 
-In **Account and sync**, use **Encrypt library** to change storage for the
+In **Settings**, use **Encrypt library** to change storage for the
 whole library. Encryption starts on. Close all clients and reopen to apply
 the choice. Allow enough disk space for a temporary copy. With encryption off,
 anyone with file access can read the SQLite catalog and media. Encrypted libraries keep opaque filenames.
@@ -222,25 +222,23 @@ interruption. Server logs and backups follow the instance's retention policy.
 
 #### Connect an instance
 
-1. Install [MinusPod](https://minuspod.app/) with authentication, a transcription
-   backend and an ad detection model. Create a dedicated **local** feed with
-   slug `spool` and pass-through disabled. Configure the categories to remove
-   on that feed. Use a dedicated instance since API tokens have broad access.
-2. Create an API token in MinusPod. Put the following JSON in
-   `~/.config/spool/minuspod.json` (or `$XDG_CONFIG_HOME/spool/minuspod.json`).
-   Protect the file with mode 600. Keep it out of the repository.
+In **Settings → Server services**, enter the MinusPod base URL and an API
+token, then choose **Test & save**. Spool verifies the local feed named
+`spool` and checks access to the settings API before saving. Keep the token
+blank to reuse the stored token on the same server. A new address requires
+a new token. Spool stores the connection in `~/.config/spool/minuspod.json`
+(or under `$XDG_CONFIG_HOME`) with mode 600.
 
-   ```json
-   {"url":"http://127.0.0.1:18271","token":"mp_REPLACE_WITH_YOUR_TOKEN"}
-   ```
+Use HTTPS or an SSH tunnel at `http://127.0.0.1:18271`. **Restart tunnel**
+restarts the installed `spool-minuspod.service` user unit. **Refresh** reads
+the saved server’s current settings. **MinusPod settings** opens its web
+interface for provider, transcription and feed configuration. The local
+feed needs processing enabled. No-LLM detection can use known patterns.
 
-3. Use an HTTPS base URL or a loopback SSH tunnel. For the example above,
-   the server should publish MinusPod on its loopback port 18271. Run
-   `ssh -NT -L 127.0.0.1:18271:127.0.0.1:18271 hostserver` if the tunnel
-   is not already running. The client never follows API redirects.
-4. Reopen Import audio. Without a configuration file the checkbox is disabled.
-   A rejected token, unreachable server or wrong feed stops the import before
-   any episodes are sent.
+**AdSieve** controls apply to the entire instance. Choose whether to receive
+patterns, whether to match them during processing, and daily or weekly
+updates. **Apply** saves those changes. **Sync now** requests a pattern
+refresh. Manage contributions directly in MinusPod.
 
 The offline tests run during installation. To check a live instance, set
 `SPOOL_TEST_AD_MP3` to a disposable synthetic MP3 with a clear sponsor break

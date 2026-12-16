@@ -13,8 +13,8 @@ pub fn render(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
         .flex_col()
         .gap(px(18.))
         .child(theme::screen_header(
-            tr!("Compte et synchronisation"),
-            tr!("Votre collection personnelle, sur cet ordinateur et dans votre compte."),
+            tr!("Paramètres de Spool"),
+            tr!("Compte Yoto, médiathèque et services du serveur."),
         ))
         .child(
             div()
@@ -30,7 +30,8 @@ pub fn render(view: &mut AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .flex()
                         .flex_col()
                         .gap(px(14.))
-                        .children(accounts(view, cx)),
+                        .children(accounts(view, cx))
+                        .child(servers::render(view, cx)),
                 )
                 .child(
                     div()
