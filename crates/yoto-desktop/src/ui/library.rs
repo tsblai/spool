@@ -181,11 +181,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                         .child(theme::heading(media.title.clone(), 17.).truncate())
                                         .child(theme::meta(media_meta(media)).truncate()),
                                 )
-                                .child(if trimmed {
-                                    theme::tag(tr!("Découpé"), &theme::SKY)
-                                } else {
-                                    theme::tag_colors(tr!("Original"), theme::SAND, theme::BROWN)
-                                })
+                                .children(trimmed.then(|| theme::tag(tr!("Découpé"), &theme::SKY)))
                                 .children((media.chapters.len() >= 2).then(|| {
                                     theme::tag(
                                         trn!(

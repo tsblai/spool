@@ -1631,20 +1631,15 @@ impl Render for TrimPanel {
         let range = self.playback_range();
         let elapsed = (self.cursor_seconds - range.start().seconds()).max(0.);
         let mut tags = div().flex().flex_wrap().gap(px(6.));
-        tags = if self.prepared.is_some() {
-            tags.child(theme::tag(tr!("Version découpée"), &theme::SKY))
+        if self.prepared.is_some() {
+            tags = tags
+                .child(theme::tag(tr!("Version découpée"), &theme::SKY))
                 .child(theme::tag_colors(
                     tr!("Original conservé"),
                     theme::SAND,
                     theme::BROWN,
-                ))
-        } else {
-            tags.child(theme::tag_colors(
-                tr!("Original"),
-                theme::SAND,
-                theme::BROWN,
-            ))
-        };
+                ));
+        }
         if self.media.chapters.len() >= 2 {
             tags = tags.child(theme::tag(
                 trn!(
