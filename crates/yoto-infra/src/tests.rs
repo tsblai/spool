@@ -2645,3 +2645,19 @@ fn book_sync_reads_album_metadata_and_preserves_playlist_edits() -> Result<()> {
     assert_eq!((existing.min_age, existing.max_age), (Some(10), None));
     Ok(())
 }
+
+#[tokio::test]
+async fn playable_card_requests_signed_audio() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::*};
+    let server = MockServer::start().await;
+    let mut api = crate::api::YotoGateway::new().unwrap();
+    api.host = server.uri();
+    let url = "https://example.org/audio?signature=temporary";
+    Mock::given(method("GET")).and(path("/content/test")).and(query_param("signingType","s3")).and(query_param("playable","true"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"card":{"cardId":"test","title":"Stories","content":{"chapters":[{"key":"01","title":"First","tracks":[{"key":"01","type":"audio","format":"aac","title":"Track","duration":1,"trackUrl":url}]}]}}}))).expect(1).mount(&server).await;
+    let doc = api
+        .playable_card("token", &CardId::new("test").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(doc["content"]["chapters"][0]["tracks"][0]["trackUrl"], url);
+}

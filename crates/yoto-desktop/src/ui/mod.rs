@@ -1708,7 +1708,8 @@ fn element_id(label: &str, id: impl std::fmt::Display) -> ElementId {
 fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
     Some(match command {
         Command::CreateStation { .. } => ("Adding station to Yoto…", "Station queued"),
-        Command::RadioTracks { .. }
+        Command::PlayableCard { .. }
+        | Command::RadioTracks { .. }
         | Command::RememberPodcast { .. }
         | Command::MissingEpisodes { .. }
         | Command::RestoreEpisode { .. } => return None,

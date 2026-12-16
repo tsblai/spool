@@ -217,6 +217,18 @@ impl YotoGateway {
             .await?
             .ok_or_else(|| Failure::Validation(messages::YOTO_NOT_FOUND.into()))
     }
+    pub async fn playable_card(&self, token: &str, id: &CardId) -> Result<Value> {
+        let response = content_api::get_content(
+            &self.configuration(token),
+            id.as_str(),
+            None,
+            Some("s3"),
+            Some("true"),
+        )
+        .await
+        .map_err(classify)?;
+        serde_json::to_value(response.card).map_err(storage)
+    }
     pub async fn card_if_present(&self, token: &str, id: &CardId) -> Result<Option<Value>> {
         match content_api::get_content(&self.configuration(token), id.as_str(), None, None, None)
             .await

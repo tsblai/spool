@@ -4165,6 +4165,19 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                             } else {
                                 theme::c(theme::CREAM)
                             };
+                            let source = target.clone();
+                            let download = Button::new(element_id("download-playlist", &key))
+                                .icon(IconName::Download)
+                                .tooltip("Download to Library")
+                                .accessibility_label(format!("Download {}", row.title))
+                                .disabled(view.podcast_stop.is_some() || row.tracks == Some(0))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.download_playlist(
+                                        source.account.clone(),
+                                        source.card.clone(),
+                                        cx,
+                                    )
+                                }));
                             let item = Button::new(element_id("playlist", &key))
                                 .custom(
                                     ButtonCustomVariant::new(cx)
@@ -4214,11 +4227,18 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     open_remote(v, target.account.clone(), target.card.clone(), cx)
                                 }));
-                            div().h(px(64.)).pb(px(4.)).child(if selected {
-                                item.shadow(theme::lift())
-                            } else {
-                                item
-                            })
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .h(px(64.))
+                                .pb(px(4.))
+                                .child(div().flex_1().min_w_0().child(if selected {
+                                    item.shadow(theme::lift())
+                                } else {
+                                    item
+                                }))
+                                .child(download)
                         })
                         .collect()
                 },

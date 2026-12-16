@@ -171,6 +171,10 @@ pub enum Command {
     RefreshPlaylists(AccountId),
     RefreshDevices(AccountId),
     RefreshIcons(AccountId),
+    PlayableCard {
+        account: AccountId,
+        card: CardId,
+    },
     RadioTracks {
         account: AccountId,
         card: CardId,
@@ -1054,6 +1058,7 @@ impl Service {
             | Command::RefreshIcons(a)
             | Command::FamilyImages(a) => Some(a.clone()),
             Command::StoreIconCover { account, .. }
+            | Command::PlayableCard { account, .. }
             | Command::RadioTracks { account, .. }
             | Command::CreateStation { account, .. }
             | Command::CreateYotoPlaylist { account, .. }
@@ -1467,6 +1472,13 @@ impl Service {
                 media,
                 collection,
             } => self.store_icon_cover(&account, &media, collection).await,
+            Command::PlayableCard { account, card } => {
+                let token = self.auth.access(&account, Scope::UserContentView).await?;
+                let original = self.api.card(&token, &card).await?;
+                let playable = self.api.playable_card(&token, &card).await?;
+                // Signed URLs are transient and must never enter the playlist cache.
+                Ok(Reply::Data(serde_json::json!([original, playable])))
+            }
             Command::RadioTracks { account, card } => {
                 let token = self.auth.access(&account, Scope::UserContentView).await?;
                 let doc = self.api.card(&token, &card).await?;
@@ -2073,6 +2085,7 @@ impl Service {
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::PlayableCard { .. }
             | Command::RadioTracks { .. }
             | Command::CreateStation { .. }
             | Command::CreateYotoPlaylist { .. }
@@ -2637,6 +2650,7 @@ impl Service {
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::PlayableCard { .. }
             | Command::RadioTracks { .. }
             | Command::CreateStation { .. }
             | Command::CreateYotoPlaylist { .. }

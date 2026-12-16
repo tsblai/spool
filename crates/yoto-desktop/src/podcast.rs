@@ -2,6 +2,7 @@
 pub(crate) mod collections;
 pub(crate) mod minuspod;
 pub(crate) mod pending;
+mod yoto;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use reqwest::Url;

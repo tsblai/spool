@@ -1111,6 +1111,23 @@ impl AppView {
     pub(super) fn resume_import(&mut self, cx: &mut Context<Self>) {
         self.begin_import(None, cx);
     }
+    pub(super) fn download_playlist(
+        &mut self,
+        account: AccountId,
+        card: CardId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.podcast_stop.is_some() {
+            return;
+        }
+        self.navigate(Route::Imports, cx);
+        self.begin_import(
+            Some(Pending::Collection(
+                crate::podcast::collections::Source::Yoto(account, card),
+            )),
+            cx,
+        );
+    }
     fn begin_import(&mut self, request: Option<Pending>, cx: &mut Context<Self>) {
         use crate::podcast::collections::Source;
         let profile = self.service.profile().to_owned();
@@ -1140,6 +1157,7 @@ impl AppView {
         };
         self.import_tab = match &pending {
             Pending::Podcast { .. } => ImportTab::Podcast,
+            Pending::Collection(Source::Yoto(..)) => self.import_tab,
             Pending::Collection(Source::Archive(_)) => ImportTab::Archive,
             Pending::Collection(Source::Vault(..)) => ImportTab::Vault,
         };

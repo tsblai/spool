@@ -8,6 +8,7 @@ use std::{
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 pub enum Source {
+    Yoto(yoto_domain::AccountId, yoto_domain::CardId),
     Archive(String),
     Vault(String, Vec<PathBuf>),
 }
@@ -27,7 +28,7 @@ fn audio(name: &str) -> bool {
         crate::ui::AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
     })
 }
-fn clean(s: &str) -> String {
+pub(super) fn clean(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -216,6 +217,9 @@ pub async fn run(
     progress: tokio::sync::watch::Sender<String>,
 ) -> Result<String> {
     let (prefix, identity, title, mut tracks) = match source {
+        Source::Yoto(account, card) => {
+            return super::yoto::run(service, account, card, stop, progress).await;
+        }
         Source::Archive(raw) => {
             let (id, folder) = location(&raw)?;
             let mut bytes = vec![];
