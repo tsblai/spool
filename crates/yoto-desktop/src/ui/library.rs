@@ -381,21 +381,13 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         (podcast || *sort != CatalogueSort::EpisodeOrder)
             && (album || *sort != CatalogueSort::DiscTrack)
     })
-    .map(|sort| {
-        theme::segment(
-            Button::new(element_id("sort-library", sort_label(sort)))
-                .label(sort_label(sort))
-                .accessibility_label(tr!("Trier par : {order}", order = sort_label(sort)))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.sort = sort;
-                    v.filter_library(cx);
-                    cx.notify();
-                })),
-            current == sort,
-            Height::Small,
-            cx,
-        )
-    });
+    .collect::<Vec<_>>();
+    let owner = cx.entity().downgrade();
+    let label = if crate::i18n::language() == crate::i18n::Language::French {
+        "Trier par"
+    } else {
+        "Sort by"
+    };
     div()
         .flex()
         .flex_wrap()
@@ -412,7 +404,37 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ),
         )
         .when(view.library_card.is_some(), |d| {
-            d.child(theme::segmented().children(sorts))
+            let order = tr!("Trier par : {order}", order = sort_label(current));
+            d.child(
+                theme::pill(
+                    Button::new("sort-library")
+                        .label(label)
+                        .icon(IconName::ChevronDown)
+                        .accessibility_label(order.clone())
+                        .tooltip(order),
+                    Look::Ghost,
+                    Height::Small,
+                    false,
+                    cx,
+                )
+                .dropdown_menu(move |mut menu, _, _| {
+                    for &sort in &sorts {
+                        let owner = owner.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(sort_label(sort))
+                                .checked(sort == current)
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |v, cx| {
+                                        v.sort = sort;
+                                        v.filter_library(cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                }),
+            )
         })
         .into_any_element()
 }
