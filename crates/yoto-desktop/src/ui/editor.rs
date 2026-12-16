@@ -4211,19 +4211,6 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                         .flex()
                                         .items_center()
                                         .gap(px(12.))
-                                        .when(row.synced_locally, |el| {
-                                            el.child(
-                                                div()
-                                                    .id(element_id("playlist-synced", &key))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "Synced to library",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child(theme::done_mark(18.)),
-                                            )
-                                        })
                                         .child(pixelart::playlist_cover(
                                             row.cover_asset,
                                             row.cover.clone(),
@@ -4265,6 +4252,19 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                 } else {
                                     item
                                 }))
+                                .when(row.synced_locally, |el| {
+                                    el.child(
+                                        div()
+                                            .id(element_id("playlist-synced", &key))
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "Synced to library",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(theme::done_mark(18.)),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .w(px(36.))
