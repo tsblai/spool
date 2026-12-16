@@ -30,6 +30,7 @@ struct Episode {
 }
 #[derive(Default)]
 struct Feed {
+    metadata: Option<yoto_domain::Metadata>,
     artwork: Option<Url>,
     title: String,
     episodes: Vec<Episode>,
@@ -109,23 +110,36 @@ async fn podcast_icon(
     Ok(podcast_art(service, url, stop, false).await?.0)
 }
 
-/// Older imports only saved 16×16 icons. Recover the show image without
-/// reimporting episodes or overwriting the latest rescan order.
-pub(crate) async fn recover_cover(service: &Session, key: &str, source: &str) -> Result<()> {
+/// Refresh older imports without reimporting episodes or replacing the rescan order.
+pub(crate) async fn recover_details(
+    service: &Session,
+    key: &str,
+    source: &str,
+    want_cover: bool,
+) -> Result<()> {
     let mut xml = Vec::new();
     let stop = AtomicBool::new(false);
     let base = download(Url::parse(source)?, &mut xml, 32 << 20, &stop).await?;
     let mut feed = Feed::default();
     feed.page(std::str::from_utf8(&xml)?, &base)?;
-    let Some(url) = feed.cover_url() else {
-        return Ok(());
+    let cover = if want_cover && let Some(url) = feed.cover_url() {
+        tokio::time::timeout(
+            Duration::from_secs(7),
+            podcast_art(service, url, &stop, true),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|(_, id)| id)
+    } else {
+        None
     };
-    let (_, cover) = podcast_art(service, url, &stop, true).await?;
     if let Some(mut latest) = service.snapshot().await?.podcasts.remove(key)
         && latest.url == source
-        && latest.cover.is_none()
+        && (latest.metadata.is_none() || (latest.cover.is_none() && cover.is_some()))
     {
-        latest.cover = cover;
+        latest.cover = latest.cover.or(cover);
+        latest.metadata = latest.metadata.or(feed.metadata);
         service
             .execute(Command::RememberPodcast {
                 key: key.to_owned(),
@@ -134,6 +148,60 @@ pub(crate) async fn recover_cover(service: &Session, key: &str, source: &str) ->
             .await?;
     }
     Ok(())
+}
+
+fn show_metadata(channel: roxmltree::Node<'_, '_>) -> yoto_domain::Metadata {
+    let mut metadata = yoto_domain::Metadata::empty();
+    metadata.category = yoto_domain::Category::Podcast;
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .map(|key| field(channel, key))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+    };
+    // Only use public channel credits. RSS owner and managingEditor may contain private email.
+    metadata.author = ["author", "creator", "publisher"]
+        .into_iter()
+        .flat_map(|key| channel.children().filter(move |n| n.has_tag_name(key)))
+        .filter_map(|n| n.text().map(str::trim))
+        .find(|s| !s.is_empty() && !s.contains('@'))
+        .unwrap_or_default()
+        .to_owned();
+    metadata.narrator = first(&["narrator", "readBy"]);
+    let description = first(&["description", "summary", "subtitle"]);
+    let mut plain = String::new();
+    let mut rest = description.as_str();
+    while let Some((before, after)) = rest.split_once('<') {
+        let Some((_, tail)) = after.split_once('>') else {
+            break;
+        };
+        plain.push_str(before);
+        plain.push(' ');
+        rest = tail;
+    }
+    plain.push_str(rest);
+    metadata.description = plain
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for value in channel
+        .children()
+        .filter(|n| n.has_tag_name("language"))
+        .filter_map(|n| n.text())
+    {
+        metadata.add_languages(value);
+    }
+    metadata.min_age = first(&["minAge", "minimumAge"]).parse().ok();
+    metadata.max_age = first(&["maxAge", "maximumAge"]).parse().ok();
+    let copyright = first(&["copyright", "rights"]);
+    if !copyright.is_empty() {
+        metadata.extra.insert("copyright".into(), copyright.into());
+    }
+    metadata
 }
 
 impl Feed {
@@ -156,6 +224,10 @@ impl Feed {
             .children()
             .find(|n| n.has_tag_name("channel"))
             .context("Paste an Apple Podcasts link or a direct RSS feed URL")?;
+        let details = show_metadata(channel);
+        self.metadata
+            .get_or_insert_with(yoto_domain::Metadata::empty)
+            .fill_missing(&details);
         if self.title.is_empty() {
             self.title = title(channel, "Podcast")
         }
@@ -715,7 +787,13 @@ pub async fn run(
         cover = original;
     }
     ensure!(!stop.load(Ordering::Relaxed), "Stopped");
+    if let Some(previous) = saved.and_then(|f| f.metadata.as_ref()) {
+        feed.metadata
+            .get_or_insert_with(yoto_domain::Metadata::empty)
+            .fill_missing(previous);
+    }
     let config = PodcastFeed {
+        metadata: feed.metadata,
         cover,
         url: source.clone(),
         show: feed.title.clone(),
@@ -1070,6 +1148,23 @@ mod tests {
             ["Episode 1", "Episode 2", "Episode 3", "Episode 4"]
         );
         service.shutdown();
+        Ok(())
+    }
+    #[test]
+    fn podcast_metadata_uses_public_show_credits() -> Result<()> {
+        let mut feed = Feed::default();
+        feed.page(r#"<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+        <title>Our Show</title><author>private@example.org</author><itunes:author>Public Studio</itunes:author>
+        <description><![CDATA[<p>Fun &amp; games</p>]]></description><language>en-US</language><copyright>Studio</copyright>
+        <item><author>Guest</author><description>Episode summary</description><enclosure url="/audio.mp3"/></item>
+        </channel></rss>"#,&Url::parse("https://example.org/feed")?)?;
+        let m = feed.metadata.unwrap();
+        assert_eq!(m.author, "Public Studio");
+        assert_eq!(m.description, "Fun & games");
+        assert_eq!(m.languages, ["en"]);
+        assert_eq!(m.category, yoto_domain::Category::Podcast);
+        assert_eq!(m.extra["copyright"], "Studio");
+        assert_eq!(m.min_age, None);
         Ok(())
     }
     #[test]

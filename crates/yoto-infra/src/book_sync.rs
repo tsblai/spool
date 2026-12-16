@@ -67,9 +67,14 @@ impl Capacity {
 }
 
 impl Service {
-    pub(crate) fn embedded_book_cover(&self, original: AssetId) -> Result<Option<AssetId>> {
+    pub(crate) fn embedded_book_metadata(
+        &self,
+        original: AssetId,
+        metadata: &mut Metadata,
+    ) -> Result<Option<AssetId>> {
         let input = self.store.materialize(&self.asset(original)?)?;
         let (_, tags) = self.tools.probe_import(input.path())?;
+        metadata.fill_missing(&tags.metadata);
         let Some(index) = tags.cover else {
             return Ok(None);
         };
@@ -92,16 +97,40 @@ impl Service {
             return Err(Failure::Validation(messages::PLAYLIST_EMPTY.into()));
         }
         let mut whole = Playlist::new(title.chars().take(Rules::TITLE_MAX).collect())?;
-        let mut cover = self
+        let feed = self
             .db
-            .get::<PodcastFeed>(Table::Remote, &format!("rss:{key}"))?
-            .and_then(|feed| feed.cover)
+            .get::<PodcastFeed>(Table::Remote, &format!("rss:{key}"))?;
+        let mut metadata = Metadata::empty();
+        if let Some(source) = feed.as_ref().and_then(|f| f.metadata.as_ref()) {
+            metadata.fill_missing(source);
+        }
+        let podcast = feed.is_some() || key.starts_with("podcast:");
+        if podcast {
+            metadata.category = Category::Podcast;
+        }
+        let override_author = self.db.library_names()?.remove(&book_author_key(&key));
+        let mut cover = feed
+            .and_then(|f| f.cover)
             .filter(|id| matches!(self.store.missing(*id), Ok(false)));
+        let mut album_artist = String::new();
+        let mut file_authors = std::collections::BTreeSet::new();
         let mut checked = std::collections::BTreeSet::new();
         for (id, recipe) in media {
             let mut item = self.media(id)?;
             if !item.recipes.contains(&recipe) {
                 return Err(Failure::Validation(messages::RECIPE_NOT_OF_MEDIA.into()));
+            }
+            if !podcast {
+                let (kind, _, artist, _) = item.library_group();
+                if album_artist.is_empty() && !artist.is_empty() {
+                    album_artist = artist.to_owned();
+                }
+                if !matches!(kind, "podcast" | "archive" | "vault")
+                    && !item.podcast()
+                    && !item.author.trim().is_empty()
+                {
+                    file_authors.insert(item.author.trim().to_owned());
+                }
             }
             // Older imports kept the display icon but the original still contains
             // the full image. Avoid re-reading every episode of a long podcast.
@@ -109,7 +138,15 @@ impl Service {
                 && (checked.is_empty() || (!item.podcast() && item.icon.is_some()))
                 && checked.insert(item.original)
             {
-                cover = self.embedded_book_cover(item.original).ok().flatten();
+                // A show description and author must never come from one episode.
+                let mut tags = Metadata::empty();
+                cover = self
+                    .embedded_book_metadata(item.original, &mut tags)
+                    .ok()
+                    .flatten();
+                if !podcast {
+                    metadata.fill_missing(&tags);
+                }
             }
             if matches!(&item.icon,Some(IconReference::Yoto{account:a,..}) if a!=&account) {
                 item.icon = None;
@@ -126,6 +163,16 @@ impl Service {
                 None,
             )?;
         }
+        if metadata.author.is_empty() {
+            metadata.author = album_artist;
+        }
+        if metadata.author.is_empty() && file_authors.len() == 1 {
+            metadata.author = file_authors.pop_first().unwrap_or_default();
+        }
+        if let Some(author) = &override_author {
+            metadata.author.clone_from(author);
+        }
+        metadata.cover = cover;
         // Split after chapter planning, so a single very long audiobook can span cards.
         let mut parts = Vec::new();
         let mut current = Playlist::new(whole.title.clone())?;
@@ -181,10 +228,15 @@ impl Service {
                 if old.revision != binding.revision {
                     return Err(Failure::Conflict);
                 }
-                if same_content(&old, &p) && cover.is_none_or(|id| old.metadata.cover == Some(id)) {
+                p.metadata = old.metadata.clone();
+                p.metadata.fill_missing(&metadata);
+                if let Some(author) = &override_author {
+                    p.metadata.author.clone_from(author);
+                }
+                p.metadata.cover = cover.or(old.metadata.cover);
+                if same_content(&old, &p) && p.metadata == old.metadata {
                     continue;
                 }
-                p.metadata = old.metadata.clone();
                 p.playback = old.playback.clone();
                 p.extra = old.extra.clone();
                 p.content_extra = old.content_extra.clone();
@@ -207,9 +259,9 @@ impl Service {
                 {
                     return Err(Failure::Conflict);
                 }
+                p.metadata = metadata.clone();
                 CloudPlaylistWrite::Create
             };
-            p.metadata.cover = cover.or(p.metadata.cover);
             writes.push((p, intent));
         }
         let queued = writes.len();
@@ -231,7 +283,16 @@ mod tests {
             .save(file.path())
             .unwrap();
         let id = service.full_cover(file.path()).unwrap().id;
+        let mut details = Metadata::empty();
+        details.author = "Show creator".into();
+        details.description = "An adventure series".into();
+        details.narrator = "A reader".into();
+        details.add_languages("eng,en-US;fr");
+        details.min_age = Some(6);
+        details.max_age = Some(10);
+        details.extra.insert("copyright".into(), "Studio".into());
         let feed = PodcastFeed {
+            metadata: Some(details),
             cover: Some(id),
             url: "https://example.org/feed".into(),
             show: "Show".into(),
@@ -397,6 +458,9 @@ mod tests {
                 panic!()
             };
             assert_eq!(snapshot.metadata.cover, Some(cover));
+            assert_eq!(snapshot.metadata.author, "Show creator");
+            assert_eq!(snapshot.metadata.category, Category::Podcast);
+            assert_eq!(snapshot.metadata.description, "An adventure series");
             assert_eq!(
                 snapshot
                     .chapters
@@ -448,8 +512,20 @@ mod tests {
             media: vec![item],
         };
         let mut previous = None::<serde_json::Value>;
-        for (index, title) in ["First", "First", "Updated"].into_iter().enumerate() {
-            // First update only adds missing original artwork to an existing card.
+        for (index, title) in ["First", "First", "First", "Updated"]
+            .into_iter()
+            .enumerate()
+        {
+            // Backfill details and cover, then change just the library author.
+            if index == 2 {
+                service
+                    .execute(Command::SetBookAuthor {
+                        key: "podcast:book".into(),
+                        author: "Custom author".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
             let cover_url = "https://example.test/pub/cover1";
             let cover = (index > 0).then(|| rss_cover(&service, "podcast:book"));
             if cover.is_some() {
@@ -517,6 +593,21 @@ mod tests {
                     .body_json()
                     .unwrap();
                 assert_eq!(body["cardId"], "stable-id");
+                let details = &body["metadata"];
+                assert_eq!(
+                    details["author"],
+                    if index < 2 {
+                        "Show creator"
+                    } else {
+                        "Custom author"
+                    }
+                );
+                assert_eq!(details["category"], "podcast");
+                assert_eq!(details["readBy"], "A reader");
+                assert_eq!(details["languages"], serde_json::json!(["en", "fr"]));
+                assert_eq!(details["minAge"], 6.0);
+                assert_eq!(details["maxAge"], 10.0);
+                assert_eq!(details["copyright"], "Studio");
                 assert_eq!(body["metadata"]["cover"]["imageL"], cover_url);
             }
             server.verify().await;

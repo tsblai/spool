@@ -558,11 +558,11 @@ impl AppView {
                 .spawn(async move {
                     if let Command::SyncBook { key, .. } = &command
                         && let Some(feed) = worker_base.podcasts.get(key)
-                        && feed.cover.is_none()
+                        && (feed.cover.is_none() || feed.metadata.is_none())
                     {
                         // Artwork is optional. A slow or unavailable feed must not block audio sync.
                         let _ = tokio::time::timeout(Duration::from_secs(15),
-                            crate::podcast::recover_cover(&service, key, &feed.url)).await;
+                            crate::podcast::recover_details(&service, key, &feed.url, feed.cover.is_none())).await;
                     }
                     let reply = service.execute(command).await;
                     let delta = service.interface_changes(previous).await?;

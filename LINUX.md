@@ -71,6 +71,11 @@ This queues the full book, including files hidden by search. Albums use disc and
 Spool uses each file’s latest finished cut or the original. Check **Imports**
 for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
 
+Sync fills empty playlist fields from the podcast’s public show credits or the
+book’s embedded tags. These include author, narrator, description, languages,
+category, copyright, notes and explicit age limits when available. Each part
+inherits the same details. A Library author override takes priority on sync.
+
 Every part gets the full-resolution embedded album image or RSS show artwork
 when available. If a feed has no show artwork, Spool tries episode artwork.
 The player display keeps its 16×16 icons. Yoto handles final cover conversion.
@@ -264,8 +269,9 @@ and run `cargo test -p yoto-desktop podcast::minuspod::tests::live_cut -- --igno
 Right-click a book or its open title and choose **Rename**, or double-click
 the name in either view. Choose **Change author** from the same menu to
 edit the displayed author. Clear the field
-to restore the imported author. This changes the local display and search
-without changing the source artist, podcast identity or Yoto playlist.
+to restore the imported author. The override changes display and search, and is
+sent on the next book sync. Clearing it leaves existing Yoto credits intact.
+The source artist and podcast identity stay unchanged.
 
 Right-click a file inside a book and choose **Rename file**.
 Enter a title without the extension. Spool manages its own filenames and

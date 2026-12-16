@@ -40,6 +40,7 @@ fn album_position(disc: &str, track: &str) -> AlbumPosition {
 }
 
 pub(crate) struct ImportTags {
+    pub metadata: Metadata,
     pub cover: Option<u32>,
     pub album: AlbumMetadata,
     pub title: String,
@@ -256,14 +257,15 @@ impl Tools {
             return Err(Failure::Media(messages::AUDIO_EMPTY.into()));
         }
         let tag = |keys: &[&str]| {
-            p.format
-                .tags
-                .iter()
-                .chain(&stream.tags)
-                .find(|(k, v)| {
-                    keys.iter().any(|key| k.eq_ignore_ascii_case(key)) && !v.trim().is_empty()
+            keys.iter()
+                .find_map(|key| {
+                    p.format
+                        .tags
+                        .iter()
+                        .chain(&stream.tags)
+                        .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
+                        .map(|(_, v)| v.trim().to_owned())
                 })
-                .map(|(_, v)| v.trim().to_owned())
                 .unwrap_or_default()
         };
         let mut album = AlbumMetadata {
@@ -317,6 +319,63 @@ impl Tools {
                 album.artist = author.clone();
             }
         }
+        let mut metadata = Metadata::empty();
+        metadata.author = tag(&[
+            "author",
+            "album_artist",
+            "albumartist",
+            "album artist",
+            "artist",
+            "composer",
+        ]);
+        metadata.narrator = tag(&[
+            "narrator",
+            "narrated_by",
+            "narrated by",
+            "read_by",
+            "readby",
+            "read by",
+        ]);
+        metadata.description = tag(&[
+            "synopsis",
+            "longdescription",
+            "long_description",
+            "description",
+            "summary",
+        ]);
+        // FFprobe exposes the Vorbis DESCRIPTION field as "comment".
+        if metadata.description.is_empty()
+            && matches!(
+                stream.codec_name.as_deref(),
+                Some("flac" | "vorbis" | "opus")
+            )
+        {
+            metadata.description = tag(&["comment"]);
+        }
+        metadata.add_languages(&tag(&["language", "languages", "lang"]));
+        metadata.min_age = tag(&["min_age", "minage", "minimum age"]).parse().ok();
+        metadata.max_age = tag(&["max_age", "maxage", "maximum age"]).parse().ok();
+        for (key, value) in [
+            ("copyright", tag(&["copyright", "rights"])),
+            ("note", tag(&["note", "notes"])),
+        ] {
+            if !value.is_empty() {
+                metadata.extra.insert(key.into(), value.into());
+            }
+        }
+        let genre = tag(&["genre"]).to_lowercase();
+        metadata.category = match genre.as_str() {
+            "podcast" | "podcasts" => Category::Podcast,
+            "sfx" | "sound effects" => Category::Sfx,
+            "activities" => Category::Activities,
+            "radio" => Category::Radio,
+            "audiobook" | "audiobooks" | "audio book" | "stories" | "story" | "spoken word"
+            | "fiction" => Category::Stories,
+            _ if book || !metadata.narrator.is_empty() => Category::Stories,
+            "music" | "pop" | "rock" | "classical" | "jazz" | "folk" | "country" | "blues"
+            | "hip-hop" | "electronic" | "children's music" => Category::Music,
+            _ => Category::None,
+        };
         // Online imports use a generated .audio filename and receive their own title later.
         let mut chapters = Vec::new();
         if book || (ext == "audio" && matches!(stream.codec_name.as_deref(), Some("aac" | "alac")))
@@ -374,6 +433,7 @@ impl Tools {
                     .ok_or_else(|| Failure::Media("No channels".into()))?,
             },
             ImportTags {
+                metadata,
                 cover,
                 album,
                 title,

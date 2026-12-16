@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type Extra = BTreeMap<String, serde_json::Value>;
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Metadata {
     pub description: String,
     pub author: String,
@@ -17,6 +17,75 @@ pub struct Metadata {
     pub extra: Extra,
 }
 impl Metadata {
+    /// Prefer existing playlist edits. Only copy supported descriptive fields
+    /// from source metadata, never its arbitrary wire fields or media IDs.
+    pub fn fill_missing(&mut self, source: &Self) {
+        for (field, value) in [
+            (&mut self.author, &source.author),
+            (&mut self.narrator, &source.narrator),
+            (&mut self.description, &source.description),
+        ] {
+            if field.trim().is_empty() && !value.is_empty() {
+                field.clone_from(value);
+            }
+        }
+        if self.languages.is_empty() {
+            self.languages.clone_from(&source.languages);
+        }
+        if self.category == Category::None {
+            self.category = source.category;
+        }
+        let min = self.min_age.or(source.min_age);
+        let max = self.max_age.or(source.max_age);
+        if !matches!((min,max),(Some(lo),Some(hi)) if lo>hi) {
+            self.min_age = min;
+            self.max_age = max;
+        }
+        for key in ["copyright", "note"] {
+            if let Some(text) = source
+                .extra
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.is_empty())
+                && self
+                    .extra
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                self.extra.insert(key.into(), text.into());
+            }
+        }
+    }
+
+    pub fn add_languages(&mut self, raw: &str) {
+        for value in raw.split([',', ';', '/', ' ']) {
+            let lower = value.trim().to_ascii_lowercase();
+            let code = lower.split(['-', '_']).next().unwrap_or_default();
+            let lang = match code {
+                "eng" | "english" => "en",
+                "fra" | "fre" | "french" => "fr",
+                "deu" | "ger" | "german" => "de",
+                "spa" | "spanish" => "es",
+                "ita" | "italian" => "it",
+                "por" | "portuguese" => "pt",
+                "nld" | "dut" | "dutch" => "nl",
+                "zho" | "chi" | "chinese" => "zh",
+                "jpn" | "japanese" => "ja",
+                "kor" | "korean" => "ko",
+                "rus" | "russian" => "ru",
+                "ara" | "arabic" => "ar",
+                "hin" | "hindi" => "hi",
+                "und" | "mul" | "zxx" => continue,
+                s if (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic()) => s,
+                _ => continue,
+            };
+            if !self.languages.iter().any(|v| v == lang) {
+                self.languages.push(lang.into());
+            }
+        }
+    }
+
     pub fn empty() -> Self {
         Self {
             description: String::new(),

@@ -2551,7 +2551,9 @@ async fn embedded_album_art_import_and_legacy_scan() -> Result<()> {
     assert_eq!(pixels.pixels, [[color; 16]; 16]);
     let mut full_ids = std::collections::BTreeSet::new();
     for item in &items {
-        let full = service.embedded_book_cover(item.original)?.unwrap();
+        let full = service
+            .embedded_book_metadata(item.original, &mut Metadata::empty())?
+            .unwrap();
         assert_ne!(full, asset);
         let file = service.store.materialize(&service.asset(full)?)?;
         let image = crate::media::read_image(file.path())?.to_rgba8();
@@ -2580,5 +2582,66 @@ async fn embedded_album_art_import_and_legacy_scan() -> Result<()> {
     );
     assert!(service.media(items[1].id)?.icon.is_none());
     worker.abort();
+    Ok(())
+}
+
+#[test]
+fn book_sync_reads_album_metadata_and_preserves_playlist_edits() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("story.flac");
+    let tools = tools();
+    assert!(
+        std::process::Command::new(&tools.ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-metadata",
+                "album=The Woods",
+                "-metadata",
+                "album_artist=Studio",
+                "-metadata",
+                "author=Writer",
+                "-metadata",
+                "artist=Performer",
+                "-metadata",
+                "narrator=Reader",
+                "-metadata",
+                "description=A woodland tale",
+                "-metadata",
+                "language=eng",
+                "-metadata",
+                "genre=Audiobook",
+                "-metadata",
+                "copyright=Creative Studio",
+                "-metadata",
+                "min_age=5",
+                "-metadata",
+                "max_age=9"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (_, tags) = tools.probe_import(&path)?;
+    let m = tags.metadata;
+    assert_eq!(m.author, "Writer");
+    assert_eq!(m.narrator, "Reader");
+    assert_eq!(m.description, "A woodland tale");
+    assert_eq!(m.category, Category::Stories);
+    assert_eq!(m.languages, ["en"]);
+    assert_eq!((m.min_age, m.max_age), (Some(5), Some(9)));
+    assert_eq!(m.extra["copyright"], "Creative Studio");
+    let mut existing = Metadata::empty();
+    existing.description = "Custom description".into();
+    existing.min_age = Some(10);
+    existing.fill_missing(&m);
+    assert_eq!(existing.description, "Custom description");
+    assert_eq!(existing.author, "Writer");
+    assert_eq!((existing.min_age, existing.max_age), (Some(10), None));
     Ok(())
 }
