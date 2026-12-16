@@ -583,33 +583,33 @@ mod tests {
         use super::super::library_cards::Card;
         let mut m = audio();
         let mut names = std::collections::BTreeMap::new();
-        let other = Card::new(&m, &names).key;
+        let other = Card::new(&m, &names, &Default::default()).key;
         m.album = Some(AlbumMetadata {
             artwork_checked: false,
             position: None,
             name: "Greatest Hits".into(),
             artist: "A".into(),
         });
-        let album = Card::new(&m, &names).key;
+        let album = Card::new(&m, &names, &Default::default()).key;
         assert_ne!(album, other);
         names.insert(book_author_key(&album), "Alice".into());
         names.insert(album.clone(), "Favourites".to_owned());
         m.album.as_mut().unwrap().name = " greatest  HITS ".into();
-        let card = Card::new(&m, &names);
+        let card = Card::new(&m, &names, &Default::default());
         assert_eq!(card.key, album);
         assert!(card.search(&m).contains("favourites"));
         assert!(card.search(&m).contains("alice"));
         m.album.as_mut().unwrap().artist = "B".into();
-        assert_ne!(album, Card::new(&m, &names).key);
+        assert_ne!(album, Card::new(&m, &names, &Default::default()).key);
         m.provenance = Provenance::LocalFile {
             name: "podcast-test.audio".into(),
         };
         m.author = "Morning show".into();
-        let show = Card::new(&m, &names).key;
+        let show = Card::new(&m, &names, &Default::default()).key;
         m.album = None;
-        assert_eq!(Card::new(&m, &names).key, show);
+        assert_eq!(Card::new(&m, &names, &Default::default()).key, show);
         m.author = "Evening show".into();
-        assert_ne!(Card::new(&m, &names).key, show);
+        assert_ne!(Card::new(&m, &names, &Default::default()).key, show);
     }
     fn audio() -> MediaItem {
         MediaItem {

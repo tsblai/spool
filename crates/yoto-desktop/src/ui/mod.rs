@@ -1288,13 +1288,14 @@ pub struct PreparedSnapshot {
 }
 impl PreparedSnapshot {
     pub fn new(snapshot: Snapshot, revisions: Vec<u64>) -> Self {
+        let synced_books = snapshot.synced_book_keys();
         let index = Arc::new(
             snapshot
                 .media
                 .iter()
                 .enumerate()
                 .map(|(index, m)| {
-                    let card = library_cards::Card::new(m, &snapshot.library_names);
+                    let card = library_cards::Card::new(m, &snapshot.library_names, &synced_books);
                     SearchRow {
                         episode: snapshot
                             .podcasts

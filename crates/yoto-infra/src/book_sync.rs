@@ -2,6 +2,66 @@
 //! and the current number of parts are deliberately outside the identity.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+impl Snapshot {
+    /// Confirm whole books against the selected account, independent of search filters.
+    pub fn synced_book_keys(&self) -> BTreeSet<String> {
+        let Some(account) = &self.active_account else {
+            return BTreeSet::new();
+        };
+        let cards: BTreeSet<_> = self.remote.iter().map(|c| &c.card).collect();
+        let refreshed = matches!(
+            self.remote_sync.get(&RemoteCollection::Playlists),
+            Some(RemoteSyncState::Ready { .. })
+        );
+        let bindings: BTreeMap<_, _> = self
+            .bindings
+            .iter()
+            .filter(|b| b.account == *account && (!refreshed || cards.contains(&b.card)))
+            .map(|b| (b.playlist, b.revision))
+            .collect();
+        if bindings.is_empty() {
+            return BTreeSet::new();
+        }
+        let confirmed: BTreeMap<_, _> = self
+            .playlists
+            .iter()
+            .filter(|p| bindings.get(&p.id) == Some(&p.revision))
+            .map(|p| (p.id, p))
+            .collect();
+        let mut books = BTreeMap::<String, BTreeSet<MediaId>>::new();
+        for m in &self.media {
+            books.entry(m.library_key()).or_default().insert(m.id);
+        }
+        books
+            .into_iter()
+            .filter_map(|(key, expected)| {
+                let first = confirmed.get(&part_id(account, &key, 0))?;
+                // A single long recording can span several playlists with the same media ID.
+                let parts = first
+                    .title
+                    .rsplit_once(" · 1/")
+                    .and_then(|(_, total)| total.parse::<usize>().ok())
+                    .unwrap_or(1);
+                if parts > confirmed.len() {
+                    return None;
+                }
+                let mut published = BTreeSet::new();
+                for i in 0..parts {
+                    let playlist = confirmed.get(&part_id(account, &key, i))?;
+                    for track in playlist.chapters.iter().flat_map(|c| &c.tracks) {
+                        let TrackMedia::Local { media, .. } = track.media else {
+                            return None;
+                        };
+                        published.insert(media);
+                    }
+                }
+                (published == expected).then_some(key)
+            })
+            .collect()
+    }
+}
 
 fn part_id(account: &AccountId, key: &str, index: usize) -> PlaylistId {
     let mut h = Sha256::new();
@@ -369,14 +429,16 @@ mod tests {
             super::super::tests::fixture(root.path().join("profile"), "http://127.0.0.1".into());
         service.select_account(account.clone()).unwrap();
         let item = seed(&service, 90.);
+        let key = service.media(item.0).unwrap().library_key();
         let sync = || Command::SyncBook {
             account: account.clone(),
-            key: "show".into(),
+            key: key.clone(),
             title: "Show".into(),
             media: vec![item],
         };
         service.execute(sync()).await.unwrap();
         service.execute(sync()).await.unwrap();
+        assert!(service.snapshot().unwrap().synced_book_keys().is_empty());
         let mut jobs = service.db.list::<Job>(Table::Job).unwrap();
         assert_eq!(jobs.len(), 1);
         let mut job = jobs.pop().unwrap();
@@ -404,11 +466,22 @@ mod tests {
             .unwrap();
         service.execute(sync()).await.unwrap();
         assert_eq!(service.db.list::<Job>(Table::Job).unwrap().len(), 1);
+        let mut state = service.snapshot().unwrap();
+        assert!(state.synced_book_keys().contains(&key));
+        state.active_account = Some(AccountId::new("other").unwrap());
+        assert!(state.synced_book_keys().is_empty());
+        state.active_account = Some(account.clone());
+        state.remote_sync.insert(
+            RemoteCollection::Playlists,
+            RemoteSyncState::Ready { synced: now() },
+        );
+        assert!(state.synced_book_keys().is_empty());
         let second = seed(&service, 60.);
+        assert!(service.snapshot().unwrap().synced_book_keys().is_empty());
         service
             .execute(Command::SyncBook {
                 account: account.clone(),
-                key: "show".into(),
+                key: key.clone(),
                 title: "Renamed".into(),
                 media: vec![item, second],
             })
@@ -423,7 +496,7 @@ mod tests {
         assert_eq!(snapshot.id, binding.playlist);
         assert!(matches!(&snapshot.origin,DraftOrigin::Existing{base} if base.card==card));
         assert_ne!(
-            part_id(&AccountId::new("other").unwrap(), "show", 0),
+            part_id(&AccountId::new("other").unwrap(), &key, 0),
             snapshot.id
         );
     }
@@ -453,6 +526,27 @@ mod tests {
         }
         let jobs = service.db.list::<Job>(Table::Job).unwrap();
         assert_eq!(jobs.len(), 4);
+        let mut state = service.snapshot().unwrap();
+        state.media.retain(|m| m.id == long.0);
+        state.media[0].book = Some(BookAssignment {
+            key: "podcast:long".into(),
+            name: "Long".into(),
+            artist: "Show".into(),
+        });
+        for (i, job) in jobs.iter().skip(2).enumerate() {
+            let JobRequest::Publish { snapshot, .. } = &job.request else {
+                panic!()
+            };
+            state.playlists.push((**snapshot).clone());
+            state.bindings.push(PublicationBinding {
+                account: account.clone(),
+                playlist: snapshot.id,
+                revision: snapshot.revision,
+                card: CardId::new(format!("part-{i}")).unwrap(),
+                document: serde_json::json!({}),
+            });
+            assert_eq!(state.synced_book_keys().contains("podcast:long"), i == 1);
+        }
         for (job, count) in jobs.iter().zip([100, 1, 5, 2]) {
             let JobRequest::Publish { snapshot, .. } = &job.request else {
                 panic!()

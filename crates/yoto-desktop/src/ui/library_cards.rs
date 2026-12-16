@@ -18,9 +18,14 @@ pub(super) struct Card {
     title: String,
     subtitle: String,
     kind: &'static str,
+    synced: bool,
 }
 impl Card {
-    pub(super) fn new(m: &MediaItem, names: &BTreeMap<String, String>) -> Self {
+    pub(super) fn new(
+        m: &MediaItem,
+        names: &BTreeMap<String, String>,
+        synced_books: &std::collections::BTreeSet<String>,
+    ) -> Self {
         let (_, name, artist, category) = m.library_group();
         let key = m.library_key();
         let title = names.get(&key).cloned().unwrap_or_else(|| {
@@ -35,6 +40,7 @@ impl Card {
             .cloned()
             .unwrap_or_else(|| artist.to_owned());
         Self {
+            synced: synced_books.contains(&key),
             key,
             title,
             subtitle,
@@ -192,11 +198,36 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                         ),
                                 ),
                         )
-                        .child(div().flex_shrink_0().child(if let Some(m) = icon {
-                            view.media_icon_tile(m.id, m.icon.as_ref(), 64., 14., cx)
-                        } else {
-                            theme::thumbnail(&card.key, 64., 14.)
-                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(if let Some(m) = icon {
+                                    view.media_icon_tile(m.id, m.icon.as_ref(), 64., 14., cx)
+                                } else {
+                                    theme::thumbnail(&card.key, 64., 14.)
+                                })
+                                .when(card.synced, |tile| {
+                                    tile.child(
+                                        div()
+                                            .absolute()
+                                            .right(px(-4.))
+                                            .bottom(px(-4.))
+                                            .rounded_full()
+                                            .bg(theme::c(theme::SURFACE))
+                                            .p(px(2.))
+                                            .id(element_id("book-synced", &card.key))
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(label(
+                                                    "Synced to Yoto",
+                                                    "Synchronisé avec Yoto",
+                                                ))
+                                                .build(window, cx)
+                                            })
+                                            .child(theme::done_mark(18.)),
+                                    )
+                                }),
+                        )
                         .context_menu(edit_menu(Edit::Author(card.key.clone()), cx))
                 })),
         )
