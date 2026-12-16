@@ -111,6 +111,10 @@ pub enum Command {
         media: MediaId,
         path: PathBuf,
     },
+    CompressBook {
+        key: String,
+        originals: Vec<(MediaId, AssetId)>,
+    },
     AssignBook {
         media: Vec<MediaId>,
         key: Option<String>,
@@ -1203,6 +1207,7 @@ impl Service {
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
+            | Command::CompressBook { .. }
             | Command::AssignBook { .. }
             | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
@@ -2158,6 +2163,7 @@ impl Service {
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
+            | Command::CompressBook { .. }
             | Command::AssignBook { .. }
             | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
@@ -2250,6 +2256,7 @@ impl Service {
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
+            | Command::CompressBook { .. }
             | Command::AssignBook { .. }
             | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
@@ -2472,6 +2479,10 @@ impl Service {
                     self.collect_garbage()?;
                     self.store.organize(&self.db)?;
                 }
+                Ok(Reply::Updated)
+            }
+            Command::CompressBook { key, originals } => {
+                self.compress_book(key, originals)?;
                 Ok(Reply::Updated)
             }
             Command::AssignBook { media, key, title } => {

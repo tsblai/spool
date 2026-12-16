@@ -81,6 +81,19 @@ with the same title and no album artist. **Other audio** holds untagged files.
 The first launch scans older local imports in the background. A file may
 appear in **Other audio** until its tags have been read.
 
+## Compress a book
+
+Open a book and choose **Compress** beside **Sync to Yoto**. This appears only
+for books with eligible lossless audio such as FLAC, ALAC or uncompressed PCM
+in WAV or AIFF. The confirmation covers the whole book, including files hidden
+by search. Compression permanently replaces those library originals with
+AAC in M4A at about 128 kbps. Multichannel recordings are downmixed to stereo.
+Back up your lossless files first. MP3, AAC and other lossy tracks stay unchanged.
+
+Spool checks the converted files before switching the book over in one
+transaction. Allow temporary disk space for the converted book. The operation
+does not upload anything to Yoto or modify source files outside the library.
+
 ## Sync a book to Yoto
 
 **Playlists → Download to library** links a fully downloaded audio playlist to

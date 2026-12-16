@@ -137,6 +137,31 @@ impl MediaItem {
         }
         pos
     }
+    /// Only known lossless audio codecs qualify. Containers can hold lossy audio too.
+    pub fn can_compress(&self) -> bool {
+        matches!(
+            self.info.codec.as_str(),
+            "flac"
+                | "alac"
+                | "ape"
+                | "tta"
+                | "tak"
+                | "pcm_u8"
+                | "pcm_s8"
+                | "pcm_s16le"
+                | "pcm_s16be"
+                | "pcm_s24le"
+                | "pcm_s24be"
+                | "pcm_s32le"
+                | "pcm_s32be"
+                | "pcm_f32le"
+                | "pcm_f32be"
+                | "pcm_f64le"
+                | "pcm_f64be"
+                | "pcm_s64le"
+                | "pcm_s64be"
+        )
+    }
     pub fn library_group(&self) -> (&'static str, &str, &str, &'static str) {
         if let Some(book) = &self.book {
             let (kind, category) = match book.key.split(':').next() {

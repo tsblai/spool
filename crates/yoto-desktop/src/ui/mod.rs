@@ -98,6 +98,7 @@ pub struct AppView {
     live_failed: bool,
     loading_players: Option<AccountId>,
     connecting: bool,
+    pub compressing_book: Option<String>,
     pub creating_playlist: bool,
     pub error: Option<Failure>,
     pub _tasks: Vec<Task<()>>,
@@ -284,6 +285,7 @@ impl AppView {
             player_live: BTreeMap::new(),
             live_failed: false,
             connecting: false,
+            compressing_book: None,
             creating_playlist: false,
             error: None,
             _tasks: vec![task],
@@ -568,6 +570,15 @@ impl AppView {
         cx.notify();
     }
     pub fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        let compressing = if let Command::CompressBook { key, .. } = &command {
+            if self.compressing_book.is_some() {
+                return;
+            }
+            self.compressing_book = Some(key.clone());
+            true
+        } else {
+            false
+        };
         let assigned = match &command {
             Command::AssignBook { media, .. } => Some(media.clone()),
             _ => None,
@@ -692,6 +703,7 @@ impl AppView {
                 if refreshing_devices.is_some() && view.loading_players == refreshing_devices {
                     view.loading_players = None;
                 }
+                if compressing {view.compressing_book=None;}
                 if creating_playlist {
                     view.creating_playlist = false;
                 }
@@ -2004,6 +2016,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         | Command::RememberPodcast { .. }
         | Command::MissingEpisodes { .. }
         | Command::RestoreEpisode { .. } => return None,
+        Command::CompressBook { .. } => ("Compressing lossless audio…", "Compression complete"),
         Command::AssignBook { .. } => ("Updating Album tags…", "Files moved to book"),
         Command::Connect => (
             tr!("Connexion en cours dans votre navigateur…"),

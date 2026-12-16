@@ -292,6 +292,7 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     }))
                     .context_menu(edit_menu(Edit::Author(key.clone()), cx)),
             )
+            .children(compress_button(view, card, cx))
             .child(theme::pill(
                 Button::new("sync-book")
                     .label("Sync to Yoto")
@@ -337,6 +338,78 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             ));
     }
     row.into_any_element()
+}
+
+fn compress_button(view: &AppView, card: &Card, cx: &mut Context<AppView>) -> Option<Button> {
+    let originals: Vec<_> = view
+        .search_index
+        .iter()
+        .filter(|row| row.card.key == card.key)
+        .map(|row| &view.snapshot.media[row.index])
+        .filter(|m| m.can_compress())
+        .map(|m| (m.id, m.original))
+        .collect();
+    if originals.is_empty() {
+        return None;
+    }
+    let key = card.key.clone();
+    let title = card.title.clone();
+    let busy = view.compressing_book.as_ref() == Some(&key);
+    let compress = label("Compress", "Compresser");
+    let count = originals.len();
+    let noun = if count == 1 { "file" } else { "files" };
+    let warning = if crate::i18n::language() == crate::i18n::Language::French {
+        format!(
+            "La compression réduit définitivement la qualité audio. Spool remplacera les fichiers sans perte du livre « {title} » ({count}), même ceux masqués par la recherche, par des fichiers M4A (AAC, environ 128 kbit/s). Cette action est irréversible."
+        )
+    } else {
+        format!(
+            "This will permanently reduce audio quality. Spool will replace {count} lossless {noun} across “{title}”, including any hidden by search, with M4A audio (AAC, about 128 kbps). You can’t undo this."
+        )
+    };
+    let button = Button::new("compress-book")
+        .label(if busy {
+            label("Compressing…", "Compression…")
+        } else {
+            compress
+        })
+        .tooltip(label(
+            "Convert lossless audio to 128 kbps M4A",
+            "Convertir les fichiers sans perte en M4A à 128 kbit/s",
+        ))
+        .on_click(cx.listener(move |_, _, window, cx| {
+            let owner = cx.entity().downgrade();
+            let key = key.clone();
+            let originals = originals.clone();
+            confirm_destructive(
+                window,
+                cx,
+                label(
+                    "Compress lossless audio?",
+                    "Compresser les fichiers sans perte ?",
+                ),
+                warning.clone(),
+                compress,
+                move |_, cx| {
+                    let _ = owner.update(cx, |v, cx| {
+                        v.send(
+                            Command::CompressBook {
+                                key: key.clone(),
+                                originals: originals.clone(),
+                            },
+                            cx,
+                        );
+                    });
+                },
+            );
+        }));
+    Some(theme::pill(
+        button,
+        Look::Outline,
+        Height::Small,
+        view.compressing_book.is_some(),
+        cx,
+    ))
 }
 
 pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement + use<> {

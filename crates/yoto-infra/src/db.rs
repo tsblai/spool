@@ -1019,6 +1019,48 @@ impl Database {
         )?;
         Ok(())
     }
+    /// Commit the complete selection together. Re-read metadata and recipes after
+    /// conversion so edits made while encoding are retained.
+    pub(crate) fn commit_compression(
+        &self,
+        edits: &[(MediaItem, AudioInfo, Asset, Asset)],
+    ) -> Result<()> {
+        let mut db = self.lock()?;
+        let tx = db.transaction().map_err(storage)?;
+        for (before, info, audio, waveform) in edits {
+            let id = before.id.to_string();
+            let mut item: MediaItem = decode(
+                &tx.query_row("SELECT payload FROM media_items WHERE id=?1", [&id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .map_err(storage)?,
+            )?;
+            if item.original != before.original
+                || item.library_key() != before.library_key()
+                || !item.can_compress()
+            {
+                return Err(Failure::Conflict);
+            }
+            let first = item.recipes.first().ok_or(Failure::Conflict)?;
+            let mut recipe: MediaRecipe = decode(
+                &tx.query_row(
+                    "SELECT payload FROM recipes WHERE id=?1",
+                    [first.to_string()],
+                    |r| r.get::<_, String>(0),
+                )
+                .map_err(storage)?,
+            )?;
+            item.original = audio.id;
+            item.info = info.clone();
+            recipe.original = audio.id;
+            Self::write_import(&tx, &item, audio, &recipe, waveform)?;
+            tx.execute("UPDATE recipes SET payload=json_set(payload,'$.value.original',?2) WHERE id IN (SELECT recipe FROM recipe_assets WHERE media=?1)",params![id,audio.id.to_string()]).map_err(storage)?;
+        }
+        tx.commit().map_err(storage)?;
+        self.changed_tables(&[Table::Media, Table::Recipe, Table::Asset, Table::Remote]);
+        Ok(())
+    }
+
     /// Publishers sometimes replace the enclosure (for example, dynamic ads).
     /// Retain the media ID and the unedited recipe ID referenced by playlists.
     pub(crate) fn refresh_recording(
