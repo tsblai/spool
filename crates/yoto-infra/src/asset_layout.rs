@@ -169,6 +169,32 @@ fn extension(asset: &Asset, codec: &str, path: &Path) -> String {
 }
 
 impl AssetStore {
+    pub(crate) fn missing(&self, id: AssetId) -> Result<bool> {
+        let paths = self.paths.lock().map_err(storage)?;
+        let rel = paths.get(&id).cloned().unwrap_or_else(|| legacy(id));
+        Ok(!check(&self.root.join("assets"), &rel, false)?)
+    }
+    /// Keep the asset ID and all dependent recipes. Never replace an existing file.
+    pub(crate) fn restore_missing(&self, original: &Asset, source: &Path) -> Result<()> {
+        let root = self.root.join("assets");
+        let paths = self.paths.lock().map_err(storage)?;
+        let id = original.id;
+        let rel = paths.get(&id).cloned().unwrap_or_else(|| legacy(id));
+        if check(&root, &rel, true)? {
+            return Err(storage("Episode already exists"));
+        }
+        let staged = self.put(source, &original.extension)?;
+        let path = root.join(legacy(staged.id));
+        if staged.sha256 != original.sha256 {
+            let _ = fs::remove_file(path);
+            return Err(storage("Recording changed during recovery"));
+        }
+        let result = move_file(&path, &root.join(&rel));
+        if result.is_err() {
+            let _ = fs::remove_file(path);
+        }
+        result
+    }
     pub(crate) fn organize(&self, db: &Database) -> Result<()> {
         if self.encrypted {
             return Ok(());
@@ -336,7 +362,11 @@ impl AssetStore {
         let mut paths = self.paths.lock().map_err(storage)?;
         let root = self.root.join("assets");
         let path = resolve(&root, &paths, id)?;
-        fs::remove_file(&path).map_err(storage)?;
+        if let Err(e) = fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(storage(e));
+        }
         prune_empty(&root, path.parent().unwrap());
         if paths.remove(&id).is_some() {
             save(&root, &paths, &Paths::new())?;

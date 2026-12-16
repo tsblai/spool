@@ -61,16 +61,18 @@ pub(super) fn default_recipe(snapshot: &Snapshot, media: &MediaItem) -> Option<R
         .copied()
 }
 
-/// Preserve import order for podcasts, other books and mixed selections.
-pub(super) fn order_album(items: &mut [&MediaItem]) {
+/// Match the default book order for sync and for a single-book selection.
+pub(super) fn order_book(snapshot: &Snapshot, items: &mut [&MediaItem]) {
     let Some(first) = items.first() else {
         return;
     };
-    if first.library_group().0 != "album" {
+    let key = first.library_key();
+    if !items.iter().all(|m| m.library_key() == key) {
         return;
     }
-    let key = first.library_key();
-    if items.iter().all(|m| m.library_key() == key) {
+    if let Some(feed) = snapshot.podcasts.get(&key) {
+        items.sort_by_key(|m| feed.rank(m));
+    } else if first.library_group().0 == "album" {
         items.sort_by_cached_key(|m| (m.album_position().order(), m.title.to_lowercase()));
     }
 }
@@ -94,7 +96,7 @@ fn selected_batch(
             }
         })
         .collect();
-    order_album(&mut items);
+    order_book(snapshot, &mut items);
     items
         .into_iter()
         .filter_map(|media| {
@@ -330,6 +332,10 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 .child(header)
                 .children((count > 0).then(|| library_controls(view, cx)))
                 .children((count > 0).then(|| library_cards::nav(view, cx)))
+                .when(
+                    view.rescan_book.is_some() && view.library_card == view.rescan_book,
+                    |d| d.child(theme::note(view.podcast_status.clone())),
+                )
                 .child(list)
                 .children(selection_bar(view, cx)),
         )
@@ -339,6 +345,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
 
 fn sort_label(sort: CatalogueSort) -> &'static str {
     match sort {
+        CatalogueSort::EpisodeOrder => "Episode order",
         CatalogueSort::DiscTrack => {
             if crate::i18n::language() == crate::i18n::Language::French {
                 "Disque et piste"
@@ -358,7 +365,12 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .library_card
         .as_deref()
         .is_some_and(|k| k.starts_with("album:"));
+    let podcast = view
+        .library_card
+        .as_deref()
+        .is_some_and(|k| k.starts_with("podcast:"));
     let sorts = [
+        CatalogueSort::EpisodeOrder,
         CatalogueSort::DiscTrack,
         CatalogueSort::Title,
         CatalogueSort::RecentlyImported,
@@ -366,7 +378,10 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         CatalogueSort::Author,
     ]
     .into_iter()
-    .filter(move |sort| album || *sort != CatalogueSort::DiscTrack)
+    .filter(move |sort| {
+        (podcast || *sort != CatalogueSort::EpisodeOrder)
+            && (album || *sort != CatalogueSort::DiscTrack)
+    })
     .map(|sort| {
         theme::segment(
             Button::new(element_id("sort-library", sort_label(sort)))

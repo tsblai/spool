@@ -23,6 +23,8 @@ use yoto_domain::*;
 pub struct Snapshot {
     pub active_account: Option<AccountId>,
     #[serde(default)]
+    pub podcasts: BTreeMap<String, PodcastFeed>,
+    #[serde(default)]
     pub library_names: BTreeMap<String, String>,
     pub media: Vec<MediaItem>,
     pub recipes: Vec<MediaRecipe>,
@@ -95,6 +97,17 @@ pub enum Command {
         source: PathBuf,
         destination: PathBuf,
         recovery_key: String,
+    },
+    RememberPodcast {
+        key: String,
+        feed: PodcastFeed,
+    },
+    MissingEpisodes {
+        key: String,
+    },
+    RestoreEpisode {
+        media: MediaId,
+        path: PathBuf,
     },
     AssignBook {
         media: Vec<MediaId>,
@@ -768,6 +781,7 @@ impl Service {
             .unwrap_or(&empty);
         Ok(Snapshot {
             active_account: remote.active.clone(),
+            podcasts: self.db.podcasts()?,
             library_names: self.db.library_names()?,
             media: self.db.list(Table::Media)?,
             recipes: self.db.list(Table::Recipe)?,
@@ -996,6 +1010,9 @@ impl Service {
             | Command::SaveCopy(_)
             | Command::DeletePlaylist(_)
             | Command::AddMedia { .. }
+            | Command::RememberPodcast { .. }
+            | Command::MissingEpisodes { .. }
+            | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
@@ -1812,6 +1829,9 @@ impl Service {
             | Command::DismissJobs(_)
             | Command::Backup { .. }
             | Command::Restore { .. }
+            | Command::RememberPodcast { .. }
+            | Command::MissingEpisodes { .. }
+            | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
@@ -1900,6 +1920,9 @@ impl Service {
             | Command::JobsPage { .. }
             | Command::DismissJobs(_)
             | Command::Restore { .. }
+            | Command::RememberPodcast { .. }
+            | Command::MissingEpisodes { .. }
+            | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
@@ -2062,6 +2085,50 @@ impl Service {
             }
             Command::RenameLibraryCard { key, title } => {
                 self.edit_book(None, Some(key), title)?;
+                Ok(Reply::Updated)
+            }
+            Command::RememberPodcast { key, feed } => {
+                if !key.starts_with("podcast:") || !feed.url.starts_with("https://") {
+                    return Err(Failure::Validation("Invalid podcast feed".into()));
+                }
+                self.db.put(Table::Remote, &format!("rss:{key}"), &feed)?;
+                Ok(Reply::Updated)
+            }
+            Command::MissingEpisodes { key } => {
+                let mut missing = Vec::new();
+                for m in self.db.list::<MediaItem>(Table::Media)? {
+                    if m.podcast() && m.library_key() == key && self.store.missing(m.original)? {
+                        missing.push(m.id);
+                    }
+                }
+                Ok(Reply::Data(serde_json::json!(missing)))
+            }
+            Command::RestoreEpisode { media, path } => {
+                let _guard = self.asset_mutation.lock().map_err(storage)?;
+                let m = self.media(media)?;
+                if !m.podcast() || !self.store.missing(m.original)? {
+                    return Err(Failure::Validation(
+                        "Episode already exists or changed.".into(),
+                    ));
+                }
+                let original = self.asset(m.original)?;
+                if crate::recovery::checksum(&path)? == original.sha256.as_str() {
+                    self.store.restore_missing(&original, &path)?;
+                } else {
+                    let (fresh, asset, recipe, wave) = crate::sources::import(
+                        &self.tools,
+                        &self.store,
+                        &ImportSelection::LocalFile { path },
+                    )?;
+                    if let Err(e) = self.db.refresh_recording(&m, fresh, &asset, recipe, &wave) {
+                        let _ = self.store.delete(asset.id);
+                        let _ = self.store.delete(wave.id);
+                        return Err(e);
+                    }
+                    drop(_guard);
+                    self.collect_garbage()?;
+                    self.store.organize(&self.db)?;
+                }
                 Ok(Reply::Updated)
             }
             Command::AssignBook { media, key, title } => {

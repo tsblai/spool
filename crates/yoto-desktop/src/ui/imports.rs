@@ -1025,6 +1025,73 @@ impl AppView {
             return;
         }
         let source = self.podcast_url.read(cx).value().to_string();
+        self.launch_import(online, source, newest, self.podcast_strip_ads, None, cx);
+    }
+    pub(super) fn rescan_podcast(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(feed) = self.snapshot.podcasts.get(&key) {
+            self.launch_import(
+                None,
+                feed.url.clone(),
+                feed.newest,
+                feed.strip_ads,
+                Some(key),
+                cx,
+            );
+            return;
+        }
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml"));
+        let owner = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let mut actions = div().flex().gap(px(8.));
+            for (id, label, newest) in [
+                ("old-first", "Oldest first", false),
+                ("new-first", "Newest first", true),
+            ] {
+                let input = field.clone();
+                let owner = owner.clone();
+                let key = key.clone();
+                let button = Button::new(id).label(label).on_click(move |_, window, cx| {
+                    let url = input.read(cx).value().to_string();
+                    let _ = owner.update(cx, |view, cx| {
+                        view.launch_import(None, url, newest, false, Some(key.clone()), cx)
+                    });
+                    window.close_dialog(cx);
+                });
+                actions = actions.child(theme::pill(
+                    button, theme::Look::Primary, theme::Height::Medium, false, cx,
+                ));
+            }
+            let help = "Paste the original RSS URL and choose episode order. Spool will verify the feed and remember these settings.";
+            dialog.title("Link podcast for rescans").w(px(480.)).child(
+                div().flex().flex_col().gap(px(12.))
+                    .child(theme::note(help))
+                    .child(theme::field(Input::new(&field)))
+                    .child(actions),
+            )
+        });
+    }
+    fn launch_import(
+        &mut self,
+        online: Option<crate::podcast::collections::Source>,
+        source: String,
+        newest: bool,
+        strip_ads: bool,
+        rescan: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.podcast_stop.is_some() {
+            return;
+        }
+        self.rescan_book = rescan.clone();
+        if rescan.is_some() {
+            self.sort = CatalogueSort::EpisodeOrder;
+            self.filter_library(cx);
+        }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.podcast_stop = Some(stop.clone());
         self.podcast_status = if online.is_some() {
@@ -1046,7 +1113,8 @@ impl AppView {
                 self.service.clone(),
                 source,
                 newest,
-                self.podcast_strip_ads,
+                strip_ads,
+                rescan,
                 stop,
                 tx,
             ))

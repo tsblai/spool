@@ -45,6 +45,7 @@ pub struct AppView {
     vault_title: Entity<InputState>,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
+    rescan_book: Option<String>,
     podcast_status: String,
     podcast_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub route: Route,
@@ -204,6 +205,7 @@ impl AppView {
                 .new(|cx| InputState::new(window, cx).placeholder("Film or TV show title")),
             podcast_url: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml")),
+            rescan_book: None,
             podcast_status: String::new(),
             podcast_stop: None,
             receipt_card: cx
@@ -300,7 +302,10 @@ impl AppView {
             .is_some_and(|key| !key.is_empty() && !index.iter().any(|r| r.card.key == *key))
         {
             self.library_card = None;
-            if self.sort == CatalogueSort::DiscTrack {
+            if matches!(
+                self.sort,
+                CatalogueSort::DiscTrack | CatalogueSort::EpisodeOrder
+            ) {
                 self.sort = CatalogueSort::Title;
             }
             self.card_input = None;
@@ -349,6 +354,7 @@ impl AppView {
                         .filter(|row| row.search.contains(&query))
                         .collect::<Vec<_>>();
                     rows.sort_by(|a, b| match sort {
+                        CatalogueSort::EpisodeOrder => a.episode.cmp(&b.episode),
                         CatalogueSort::DiscTrack => a
                             .position
                             .order()
@@ -1200,6 +1206,7 @@ pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
 ];
 struct SearchRow {
     card: library_cards::Card,
+    episode: usize,
     position: AlbumPosition,
     index: usize,
     title: String,
@@ -1226,6 +1233,10 @@ impl PreparedSnapshot {
                 .map(|(index, m)| {
                     let card = library_cards::Card::new(m, &snapshot.library_names);
                     SearchRow {
+                        episode: snapshot
+                            .podcasts
+                            .get(&card.key)
+                            .map_or(usize::MAX, |f| f.rank(m)),
                         position: m.album_position(),
                         index,
                         title: m.title.to_lowercase(),
@@ -1616,6 +1627,9 @@ fn element_id(label: &str, id: impl std::fmt::Display) -> ElementId {
 /// background lookups (waveform, preview) must not claim anything was saved.
 fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
     Some(match command {
+        Command::RememberPodcast { .. }
+        | Command::MissingEpisodes { .. }
+        | Command::RestoreEpisode { .. } => return None,
         Command::AssignBook { .. } => ("Updating Album tags…", "Files moved to book"),
         Command::Connect => (
             tr!("Connexion en cours dans votre navigateur…"),

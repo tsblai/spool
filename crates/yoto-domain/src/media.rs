@@ -170,6 +170,9 @@ impl MediaItem {
             return book.key.clone();
         }
         let (kind, name, artist, _) = self.library_group();
+        Self::group_key(kind, name, artist)
+    }
+    pub fn group_key(kind: &str, name: &str, artist: &str) -> String {
         let normalize = |s: &str| {
             s.split_whitespace()
                 .collect::<Vec<_>>()
@@ -479,6 +482,7 @@ pub enum ReferencePolicy {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CatalogueSort {
+    EpisodeOrder,
     DiscTrack,
     Title,
     Author,
@@ -493,4 +497,21 @@ pub enum PreviewStatus {
     Stopped,
     Playing { media: MediaId, position: MediaTime },
     Paused { media: MediaId, position: MediaTime },
+}
+
+/// Feed identity is kept in the catalogue, never in exported audio tags.
+#[derive(Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct PodcastFeed {
+    pub url: String,
+    pub show: String,
+    pub newest: bool,
+    pub strip_ads: bool,
+    /// Original episode provenance filenames, including unavailable episodes.
+    pub order: std::collections::BTreeMap<String, usize>,
+}
+impl PodcastFeed {
+    pub fn rank(&self, m: &MediaItem) -> usize {
+        let Provenance::LocalFile { name } = &m.provenance;
+        self.order.get(name).copied().unwrap_or(usize::MAX)
+    }
 }

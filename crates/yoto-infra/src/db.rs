@@ -30,6 +30,20 @@ const UPGRADES: [&str; 3] = [
     include_str!("../../../db/migrations/004.sql"),
 ];
 impl Database {
+    pub(crate) fn podcasts(&self) -> Result<std::collections::BTreeMap<String, PodcastFeed>> {
+        let c = self.lock()?;
+        let mut q = c
+            .prepare("SELECT substr(id,5),payload FROM remote_cache WHERE id GLOB 'rss:podcast:*'")
+            .map_err(storage)?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(storage)?;
+        rows.map(|r| {
+            let (key, json) = r.map_err(storage)?;
+            Ok((key, decode(&json)?))
+        })
+        .collect()
+    }
     pub(crate) fn library_names(&self) -> Result<std::collections::BTreeMap<String, String>> {
         let c = self.lock()?;
         let mut q = c
@@ -889,16 +903,13 @@ impl Database {
         self.changed();
         Ok(())
     }
-    pub fn finish_import(
-        &self,
-        job: &Job,
+    fn write_import(
+        tx: &rusqlite::Transaction<'_>,
         media: &MediaItem,
         original: &Asset,
         recipe: &MediaRecipe,
         waveform: &Asset,
     ) -> Result<()> {
-        let mut c = self.lock()?;
-        let tx = c.transaction().map_err(storage)?;
         let put = |table: Table, id: &str, value: serde_json::Value| -> Result<()> {
             let json = serde_json::to_string(&Envelope { version: 1, value }).map_err(storage)?;
             tx.execute(&format!("INSERT INTO {}(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",table.name()),params![id,json]).map_err(storage)?;
@@ -926,15 +937,95 @@ impl Database {
             &format!("waveform:{}", media.id),
             serde_json::to_value(waveform.id).map_err(storage)?,
         )?;
+        Ok(())
+    }
+    /// Publishers sometimes replace the enclosure (for example, dynamic ads).
+    /// Retain the media ID and the unedited recipe ID referenced by playlists.
+    pub(crate) fn refresh_recording(
+        &self,
+        previous: &MediaItem,
+        fresh: MediaItem,
+        original: &Asset,
+        mut recipe: MediaRecipe,
+        waveform: &Asset,
+    ) -> Result<()> {
+        let mut db = self.lock()?;
+        let tx = db.transaction().map_err(storage)?;
+        let id = previous.id.to_string();
+        let json: String = tx
+            .query_row("SELECT payload FROM media_items WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
+            .map_err(storage)?;
+        let mut m: MediaItem = decode(&json)?;
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM recipe_assets WHERE media=?1 AND derived IS NULL",
+                [&id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        let total: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM recipe_assets WHERE media=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if count != 1
+            || total != 1
+            || m.original != previous.original
+            || m.recipes.len() != 1
+            || !m.chapters.is_empty()
+        {
+            return Err(Failure::Validation("Recording changed at the publisher. Restore the original from backup to preserve existing cuts or prepared audio.".into()));
+        }
+        let prior: MediaRecipe = decode(
+            &tx.query_row(
+                "SELECT payload FROM recipes WHERE id=?1",
+                [m.recipes[0].to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(storage)?,
+        )?;
+        if prior.trim != TrimRange::new(MediaTime::ZERO, m.info.duration, m.info.duration)?
+            || prior.normalization != Normalization::Preserve
+        {
+            return Err(Failure::Validation(
+                "Cannot replace an edited recording.".into(),
+            ));
+        }
+        recipe.id = prior.id;
+        recipe.media = m.id;
+        m.original = original.id;
+        m.info = fresh.info;
+        m.chapters = fresh.chapters;
+        Self::write_import(&tx, &m, original, &recipe, waveform)?;
+        tx.commit().map_err(storage)?;
+        self.changed();
+        Ok(())
+    }
+    pub fn finish_import(
+        &self,
+        job: &Job,
+        media: &MediaItem,
+        original: &Asset,
+        recipe: &MediaRecipe,
+        waveform: &Asset,
+    ) -> Result<()> {
+        let mut c = self.lock()?;
+        let tx = c.transaction().map_err(storage)?;
+        Self::write_import(&tx, media, original, recipe, waveform)?;
         let mut complete = job.clone();
         complete.state = JobState::Completed {
             output: JobOutput::Imported { media: media.id },
         };
-        put(
-            Table::Job,
-            &job.id.to_string(),
-            serde_json::to_value(complete).map_err(storage)?,
-        )?;
+        let payload = serde_json::to_string(&Envelope {
+            version: 1,
+            value: complete,
+        })
+        .map_err(storage)?;
+        tx.execute("INSERT INTO jobs(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",params![job.id.to_string(),payload]).map_err(storage)?;
         tx.commit().map_err(storage)?;
         self.changed();
         Ok(())

@@ -61,7 +61,7 @@ appear in **Other audio** until its tags have been read.
 ## Sync a book to Yoto
 
 Sign in, open **Library → Books**, choose a book and click **Sync to Yoto**.
-This queues the full book, including files hidden by search. Albums use disc and track order. Other books keep their import order.
+This queues the full book, including files hidden by search. Albums use disc and track order. Podcasts use the saved episode order. Other books keep their import order.
 Spool uses each file’s latest finished cut or the original. Check **Imports**
 for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
 
@@ -178,7 +178,27 @@ numbered playlist before crossing 100 tracks or five hours. For very long episod
 or an entire show, open the library book and use **Sync to Yoto**. Alternatively,
 **Send playlist to Yoto** publishes an individual local playlist separately.
 
-This is a one-time import of the publisher's RSS archive. Some publishers
+### Rescan a podcast
+
+Open the podcast in **Library → Books** and select **Rescan**. Spool checks
+the complete feed for new episodes, missing entries and missing recordings.
+It uses the original order and MinusPod setting. For older imports, enter
+the original feed URL and choose the order once. Spool verifies the URL
+against the saved episode identifiers. The URL is stored in the catalogue,
+so use public feeds only. **Stop rescan** keeps completed downloads.
+
+**Episode order** places backfilled episodes between their neighbours.
+Episodes no longer listed by the publisher remain in the library. Moving an
+episode to another book keeps it there. Deleting one entirely makes it
+eligible for download again. Rescanning leaves existing playlists unchanged.
+Use **Sync to Yoto** to send the updated book.
+
+If a recording is missing from disk, Spool verifies the replacement against
+the original checksum. A changed recording can replace a missing unedited
+original. When existing edits, chapters or prepared versions depend on the
+old recording, restore it from a backup instead.
+
+Rescans run on request. Some publishers
 expose only recent episodes. Dates determine playback order. Undated items
 follow dated ones in feed order for newest first and reverse order for oldest
 first. Use direct HTTPS audio enclosures (MP3, AAC, M4A, Ogg, FLAC or WAV).

@@ -50,7 +50,12 @@ impl AppView {
     fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if key.as_deref().is_some_and(|k| k.starts_with("album:")) {
             self.sort = CatalogueSort::DiscTrack;
-        } else if self.sort == CatalogueSort::DiscTrack {
+        } else if key.as_deref().is_some_and(|k| k.starts_with("podcast:")) {
+            self.sort = CatalogueSort::EpisodeOrder;
+        } else if matches!(
+            self.sort,
+            CatalogueSort::DiscTrack | CatalogueSort::EpisodeOrder
+        ) {
             self.sort = CatalogueSort::Title;
         }
         self.library_card = key;
@@ -221,6 +226,28 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     cx,
                 ));
         } else {
+            if key.starts_with("podcast:") {
+                let target = key.clone();
+                let running =
+                    view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
+                row = row.child(theme::pill(
+                    Button::new("rescan-podcast")
+                        .label(if running { "Stop rescan" } else { "Rescan" })
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            if running {
+                                if let Some(stop) = &v.podcast_stop {
+                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            } else {
+                                v.rescan_podcast(target.clone(), window, cx);
+                            }
+                        })),
+                    Look::Outline,
+                    Height::Small,
+                    !running && view.podcast_stop.is_some(),
+                    cx,
+                ));
+            }
             let sync_key = key.clone();
             let sync_title = card.title.clone();
             let title = card.title.clone();
@@ -252,7 +279,7 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .filter(|r| r.card.key == sync_key)
                                 .map(|r| &v.snapshot.media[r.index])
                                 .collect();
-                            library::order_album(&mut items);
+                            library::order_book(&v.snapshot, &mut items);
                             for item in items {
                                 let Some(recipe) = library::default_recipe(&v.snapshot, item)
                                 else {

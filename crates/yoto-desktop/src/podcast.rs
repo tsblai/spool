@@ -15,8 +15,8 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use yoto_domain::{
-    ImportSelection, JobRequest, JobState, MediaItem, MediaMetadata, MediaTime, Provenance, Rules,
-    TrimRange, plan_chapters,
+    ImportSelection, JobRequest, JobState, MediaId, MediaItem, MediaMetadata, MediaTime,
+    PodcastFeed, Provenance, Rules, TrimRange, plan_chapters,
 };
 use yoto_infra::{Command, Reply, Session};
 
@@ -218,12 +218,23 @@ async fn get(mut url: Url) -> Result<reqwest::Response> {
     }
     bail!("Too many redirects")
 }
+#[cfg(test)]
+tokio::task_local! { static FIXTURES: HashMap<String,Vec<u8>>; }
+
 async fn download(
     url: Url,
     out: impl tokio::io::AsyncWrite + Unpin,
     limit: u64,
     stop: &AtomicBool,
 ) -> Result<Url> {
+    #[cfg(test)]
+    if let Ok(data) = FIXTURES.try_with(|map| map.get(url.path()).cloned()) {
+        let data = data.context("Unexpected duplicate or unknown request")?;
+        let mut out = out;
+        out.write_all(&data).await?;
+        out.flush().await?;
+        return Ok(url);
+    }
     write_response(get(url).await?, out, limit, stop).await
 }
 async fn write_response(
@@ -334,6 +345,53 @@ async fn playlists(service: &Session, show: &str, items: &[MediaItem]) -> Result
     Ok(lists.len())
 }
 
+fn episode_name(source: &str, strip: bool, id: &str) -> String {
+    let prefix = if strip { "minuspod:" } else { "" };
+    format!(
+        "podcast-{:x}.audio",
+        Sha256::digest(format!("{prefix}{}\0{id}", source.trim()))
+    )
+}
+
+// Keep local episodes that have fallen off a rolling RSS feed. Attach each run
+// of archived entries to its next surviving neighbour, or to the older edge.
+fn merge_order(
+    old: Vec<String>,
+    fresh: Vec<String>,
+    newest: bool,
+) -> std::collections::BTreeMap<String, usize> {
+    let live: HashSet<_> = fresh.iter().cloned().collect();
+    let mut before = HashMap::new();
+    let mut pending = vec![];
+    for name in old {
+        if live.contains(&name) {
+            before.insert(name, std::mem::take(&mut pending));
+        } else {
+            pending.push(name);
+        }
+    }
+    let mut ordered = vec![];
+    if !newest && before.is_empty() {
+        ordered.append(&mut pending);
+    }
+    let last = fresh.iter().rposition(|n| before.contains_key(n));
+    for (i, name) in fresh.into_iter().enumerate() {
+        if let Some(mut earlier) = before.remove(&name) {
+            ordered.append(&mut earlier);
+        }
+        ordered.push(name);
+        if !newest && Some(i) == last {
+            ordered.append(&mut pending);
+        }
+    }
+    ordered.append(&mut pending);
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n, i))
+        .collect()
+}
+
 async fn episode(
     service: &Session,
     show: &str,
@@ -341,19 +399,11 @@ async fn episode(
     e: &Episode,
     processor: Option<&minuspod::MinusPod>,
     library: &mut HashMap<String, MediaItem>,
+    restore: Option<MediaItem>,
     stop: &AtomicBool,
 ) -> Result<MediaItem> {
-    // A processed import must never reuse a raw original or vice versa.
-    let source = if processor.is_some() {
-        format!("minuspod:{}", source.trim())
-    } else {
-        source.to_owned()
-    };
-    let key = format!(
-        "podcast-{:x}",
-        Sha256::digest(format!("{}\0{}", source.trim(), e.id))
-    );
-    let name = format!("{key}.audio");
+    let name = episode_name(source, processor.is_some(), &e.id);
+    let key = name.trim_end_matches(".audio").to_string();
     let mut m = if let Some(m) = library.remove(&name) {
         m
     } else {
@@ -383,7 +433,14 @@ async fn episode(
                 || header[0] == 255 && header[1] & 224 == 224 && header[1] & 6 != 0;
             processor.strip(&path, mp3, stop).await?;
         }
-        tokio::time::timeout(Duration::from_secs(3600), import_file(service, &path)).await??
+        if let Some(m) = restore {
+            service
+                .execute(Command::RestoreEpisode { media: m.id, path })
+                .await?;
+            m
+        } else {
+            tokio::time::timeout(Duration::from_secs(3600), import_file(service, &path)).await??
+        }
     };
     if m.title == key {
         service
@@ -406,15 +463,11 @@ pub async fn run(
     source: String,
     newest: bool,
     strip_ads: bool,
+    rescan: Option<String>,
     stop: Arc<AtomicBool>,
     progress: tokio::sync::watch::Sender<String>,
 ) -> Result<String> {
-    let processor = if strip_ads {
-        progress.send_replace("Connecting to MinusPod…".into());
-        Some(minuspod::MinusPod::connect().await?)
-    } else {
-        None
-    };
+    let source = source.trim().to_owned();
     let mut page = Some(Url::parse(source.trim()).context("Paste an HTTPS podcast RSS URL")?);
     let mut feed = Feed::default();
     let mut pages = HashSet::new();
@@ -431,9 +484,84 @@ pub async fn run(
     feed.order(newest);
     let total = feed.episodes.len();
     ensure!(total > 0, "No podcast audio enclosures found");
-    let mut library: HashMap<_, _> = service
-        .snapshot()
-        .await?
+    let snapshot = service.snapshot().await?;
+    let key = rescan
+        .clone()
+        .unwrap_or_else(|| MediaItem::group_key("podcast", &feed.title, ""));
+    let saved = snapshot.podcasts.get(&key);
+    let members: Vec<_> = snapshot
+        .media
+        .iter()
+        .filter(|m| m.podcast() && m.library_key() == key)
+        .collect();
+    let mut old: Vec<_> = members
+        .iter()
+        .map(|m| {
+            let Provenance::LocalFile { name } = &m.provenance;
+            name.clone()
+        })
+        .collect();
+    let mut strip_ads = strip_ads;
+    if rescan.is_some() {
+        if let Some(config) = saved {
+            feed.title = config.show.clone();
+        } else {
+            // A legacy provenance digest includes the literal feed URL, GUID and ad mode.
+            let names: HashSet<_> = old.iter().collect();
+            let matched = |strip| {
+                feed.episodes
+                    .iter()
+                    .any(|e| names.contains(&episode_name(&source, strip, &e.id)))
+            };
+            strip_ads = match (matched(false), matched(true)) {
+                (true, false) => false,
+                (false, true) => true,
+                (true, true) => bail!(
+                    "Both original and MinusPod episodes are present. Reimport the preferred feed mode first."
+                ),
+                _ => bail!("No episodes matched this book. Use the original RSS URL."),
+            };
+            feed.title = members
+                .first()
+                .context("This podcast is no longer in the library")?
+                .library_group()
+                .1
+                .to_string();
+        }
+    }
+    if let Some(config) = saved {
+        old.sort_by_key(|name| config.order.get(name).copied().unwrap_or(usize::MAX));
+        if config.newest != newest {
+            old.reverse();
+        }
+    }
+    let fresh = feed
+        .episodes
+        .iter()
+        .map(|e| episode_name(&source, strip_ads, &e.id))
+        .collect();
+    let config = PodcastFeed {
+        url: source.clone(),
+        show: feed.title.clone(),
+        newest,
+        strip_ads,
+        order: merge_order(old, fresh, newest),
+    };
+    let mut absent: HashSet<MediaId> = if rescan.is_some() {
+        let Reply::Data(ids) = service
+            .execute(Command::MissingEpisodes { key: key.clone() })
+            .await?
+        else {
+            bail!("Could not check recordings")
+        };
+        serde_json::from_value(ids)?
+    } else {
+        HashSet::new()
+    };
+    service
+        .execute(Command::RememberPodcast { key, feed: config })
+        .await?;
+    let mut library: HashMap<_, _> = snapshot
         .media
         .into_iter()
         .map(|m| {
@@ -441,6 +569,9 @@ pub async fn run(
             (name.clone(), m)
         })
         .collect();
+    let mut processor = None;
+    let mut added = 0;
+    let mut restored = 0;
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut icons = HashMap::new();
@@ -450,6 +581,22 @@ pub async fn run(
             !stop.load(Ordering::Relaxed),
             "Stopped. Imported episodes remain in the library."
         );
+        let name = episode_name(&source, strip_ads, &e.id);
+        let mut restore = None;
+        if rescan.is_some()
+            && let Some(existing) = library.get(&name)
+        {
+            if absent.remove(&existing.id) {
+                restore = library.remove(&name);
+            } else if existing.title != name.trim_end_matches(".audio") {
+                continue;
+            }
+        }
+        let repairing = restore.is_some();
+        if strip_ads && processor.is_none() {
+            progress.send_replace("Connecting to MinusPod…".into());
+            processor = Some(minuspod::MinusPod::connect().await?);
+        }
         let stage = if strip_ads { "MinusPod · " } else { "" };
         progress.send_replace(format!("{stage}{} / {total} · {}", i + 1, e.title));
         match episode(
@@ -459,11 +606,17 @@ pub async fn run(
             &e,
             processor.as_ref(),
             &mut library,
+            restore,
             &stop,
         )
         .await
         {
             Ok(mut m) => {
+                if repairing {
+                    restored += 1;
+                } else {
+                    added += 1;
+                }
                 if m.icon.is_none() {
                     for url in e.artwork.iter().chain(feed.artwork.iter()) {
                         if !icons.contains_key(url) {
@@ -508,12 +661,19 @@ pub async fn run(
     } else {
         feed.title.clone()
     };
-    let count = playlists(&service, &playlist_title, &items).await?;
-    let mut summary = format!(
-        "{} · {} episodes · {count} playlists",
-        feed.title,
-        items.len()
-    );
+    let mut summary = if rescan.is_some() {
+        format!("{} · {added} added · {restored} restored", feed.title)
+    } else {
+        let count = playlists(&service, &playlist_title, &items).await?;
+        format!(
+            "{} · {} episodes · {count} playlists",
+            feed.title,
+            items.len()
+        )
+    };
+    if !absent.is_empty() {
+        summary += &format!(" · {} missing recordings no longer in feed", absent.len());
+    }
     if feed.skipped + errors.len() > 0 {
         summary += &format!(
             " · {} skipped. {}",
@@ -529,6 +689,148 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archived_episodes_survive_rolling_feeds() {
+        for newest in [true, false] {
+            let names = |mut v: Vec<&str>| {
+                if newest {
+                    v.reverse();
+                }
+                v.into_iter().map(str::to_string).collect()
+            };
+            let order = merge_order(
+                names(vec!["A", "B", "D"]),
+                names(vec!["B", "C", "D", "E"]),
+                newest,
+            );
+            let mut result: Vec<_> = order.keys().cloned().collect();
+            result.sort_by_key(|n| order[n]);
+            assert_eq!(result, names(vec!["A", "B", "C", "D", "E"]));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn rescan_restores_and_inserts_without_duplicate_jobs_or_playlists() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().join("test");
+        std::fs::create_dir_all(profile.join("assets"))?;
+        std::fs::write(profile.join("assets/.plaintext"), "1")?;
+        let service = Session::connect(
+            profile.clone(),
+            yoto_infra::media::Tools::at("/usr/bin".into()),
+            true,
+        )
+        .await?;
+        let audio = std::process::Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-f",
+                "mp3",
+                "-",
+            ])
+            .output()?
+            .stdout;
+        let key = MediaItem::group_key("podcast", "Show", "");
+        let scan = |numbers: &[u8], downloads: &[u8], rescan: bool| {
+            let mut xml = "<rss><channel><title>Show</title>".to_string();
+            for n in numbers {
+                xml += &format!(
+                    r#"<item><title>Episode {n}</title><guid>id{n}</guid><pubDate>2025-01-0{n}T00:00:00Z</pubDate><enclosure url="/{n}.mp3"/></item>"#
+                );
+            }
+            xml += "</channel></rss>";
+            let mut files = HashMap::from([("/feed".to_string(), xml.into_bytes())]);
+            for n in downloads {
+                files.insert(format!("/{n}.mp3"), audio.clone());
+            }
+            FIXTURES.scope(
+                files,
+                run(
+                    service.clone(),
+                    "https://example.org/feed".into(),
+                    false,
+                    false,
+                    rescan.then(|| key.clone()),
+                    Arc::new(AtomicBool::new(false)),
+                    tokio::sync::watch::channel(String::new()).0,
+                ),
+            )
+        };
+        scan(&[3, 1], &[1, 3], false).await?;
+        let first = service.snapshot().await?;
+        assert_eq!(first.media.len(), 2);
+        assert_eq!(first.playlists.len(), 1);
+        let original = first
+            .media
+            .iter()
+            .find(|m| m.title == "Episode 1")
+            .unwrap()
+            .id;
+        let path = profile.join("assets/Podcasts/Show/Episode 1.mp3");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await?;
+        std::fs::remove_file(&path)?;
+        let summary = scan(&[4, 3, 2, 1], &[1, 2, 4], true).await?;
+        assert!(
+            summary.contains("2 added · 1 restored") && !summary.contains("skipped"),
+            "{summary}"
+        );
+        assert_eq!(std::fs::read(path)?, audio);
+        std::fs::remove_file(profile.join("assets/Podcasts/Show/Episode 1.mp3"))?;
+        let mut changed = audio.clone();
+        changed.extend_from_slice(&[0; 64]);
+        let files=HashMap::from([("/1.mp3".to_owned(),changed.clone()),("/feed".to_owned(),br#"<rss><channel><title>Show</title><item><guid>id1</guid><enclosure url="/1.mp3"/></item></channel></rss>"#.to_vec())]);
+        let fixed = FIXTURES
+            .scope(
+                files,
+                run(
+                    service.clone(),
+                    "https://example.org/feed".into(),
+                    false,
+                    false,
+                    Some(key.clone()),
+                    Arc::new(AtomicBool::new(false)),
+                    tokio::sync::watch::channel(String::new()).0,
+                ),
+            )
+            .await?;
+        assert!(fixed.contains("1 restored"), "{fixed}");
+        assert_eq!(
+            std::fs::read(profile.join("assets/Podcasts/Show/Episode 1.mp3"))?,
+            changed
+        );
+        let again = scan(&[4, 3, 2, 1], &[], true).await?;
+        assert!(
+            again.contains("0 added · 0 restored") && !again.contains("skipped"),
+            "{again}"
+        );
+        let mut after = service.snapshot().await?;
+        assert_eq!(after.playlists.len(), 1);
+        assert_eq!(after.media.len(), 4);
+        let feed = &after.podcasts[&key];
+        after.media.sort_by_key(|m| feed.rank(m));
+        assert_eq!(after.media[0].id, original);
+        assert_eq!(
+            after
+                .media
+                .iter()
+                .map(|m| m.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Episode 1", "Episode 2", "Episode 3", "Episode 4"]
+        );
+        service.shutdown();
+        Ok(())
+    }
     #[test]
     fn feed_and_episode_artwork() -> Result<()> {
         let mut feed = Feed::default();
@@ -630,6 +932,7 @@ mod tests {
                 entry,
                 None,
                 &mut library,
+                None,
                 &stop,
             )
             .await?;
@@ -643,6 +946,7 @@ mod tests {
                 entry,
                 None,
                 &mut library,
+                None,
                 &stop,
             )
             .await?;
