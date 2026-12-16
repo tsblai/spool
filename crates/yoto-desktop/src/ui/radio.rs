@@ -294,10 +294,7 @@ pub(super) fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     panel.searching,
                     cx,
                 )),
-        )
-        .child(theme::meta(
-            "radio-browser.info · Direct HTTPS MP3 and AAC streams",
-        ));
+        );
     if !panel.message.is_empty() {
         search = search.child(theme::note(panel.message.clone()));
     }
