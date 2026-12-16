@@ -592,6 +592,7 @@ mod tests {
         let mut names = std::collections::BTreeMap::new();
         let other = Card::new(&m, &names).key;
         m.album = Some(AlbumMetadata {
+            artwork_checked: false,
             position: None,
             name: "Greatest Hits".into(),
             artist: "A".into(),
@@ -647,6 +648,7 @@ mod tests {
                 let mut m = audio();
                 m.title = title.into();
                 m.album = Some(AlbumMetadata {
+                    artwork_checked: false,
                     name: "Album".into(),
                     artist: "".into(),
                     position: Some(AlbumPosition {

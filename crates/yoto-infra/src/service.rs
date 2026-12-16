@@ -894,13 +894,25 @@ impl Service {
                     return;
                 };
                 for item in items.into_iter().filter(|m| {
-                    !m.podcast() && m.album.as_ref().is_none_or(|a| a.position.is_none())
+                    !m.podcast()
+                        && m.album
+                            .as_ref()
+                            .is_none_or(|a| a.position.is_none() || !a.artwork_checked)
                 }) {
                     let scan = service_for_scan.clone();
                     let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                        let _assets = scan.protect_assets()?;
                         let lease = scan.store.materialize(&scan.asset(item.original)?)?;
                         let (_, tags) = scan.tools.probe_import(lease.path())?;
-                        scan.db.set_album(item.id, item.original, &tags.album)
+                        let icon = if item.icon.is_none()
+                            && !item.album.as_ref().is_some_and(|a| a.artwork_checked)
+                        {
+                            tags.cover
+                                .and_then(|i| scan.album_icon(lease.path(), i).ok())
+                        } else {
+                            None
+                        };
+                        scan.db.set_album(item.id, item.original, &tags.album, icon)
                     })
                     .await;
                 }
@@ -3206,6 +3218,24 @@ impl Service {
         }
         Ok(parts)
     }
+    /// Identical covers share a single Yoto asset across tracks and playlists.
+    /// Callers protect staged assets until their media reference is committed.
+    fn album_icon(&self, path: &std::path::Path, index: u32) -> Result<IconReference> {
+        let raw = self.store.lease("image")?;
+        self.tools.extract_cover(path, index, raw.path())?;
+        let png = self.store.lease("png")?;
+        crate::media::prepare_icon(raw.path(), png.path())?;
+        let digest = crate::recovery::checksum(png.path())?;
+        let _guard = self.asset_mutation.lock().map_err(storage)?;
+        if let Some(existing) = self.db.existing_icon(&digest)?
+            && !self.store.missing(existing.id)?
+        {
+            return Ok(IconReference::Local { asset: existing.id });
+        }
+        let asset = self.store.put(png.path(), "png")?;
+        self.db.put(Table::Asset, &asset.id.to_string(), &asset)?;
+        Ok(IconReference::Local { asset: asset.id })
+    }
     /// Acquire, analyse and record one import.
     async fn import(
         self: &Arc<Self>,
@@ -3220,8 +3250,12 @@ impl Service {
         tokio::task::spawn_blocking(move || {
             let _guard = crate::process::OperationGuard::install(worker_cancel.clone());
             let _assets = service.protect_assets()?;
-            let (media, asset, recipe, waveform) =
-                crate::sources::import(&service.tools, &service.store, &selection)?;
+            let (media, asset, recipe, waveform) = crate::sources::import_with_cover(
+                &service.tools,
+                &service.store,
+                &selection,
+                |path, i| service.album_icon(path, i).ok(),
+            )?;
             let _completion = service.jobs.lock().map_err(storage)?;
             if worker_cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(Failure::Cancelled);

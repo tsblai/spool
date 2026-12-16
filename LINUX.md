@@ -34,6 +34,12 @@ Drop files or folders anywhere in Spool. The scanner includes nested disc
 folders, ignores non-audio files and symbolic links, and queues each path
 only once per drop. The active library’s managed assets are excluded.
 
+Spool converts embedded album artwork to a 16×16 Yoto icon during import.
+It prefers the front cover, preserves the original audio and artwork, and
+reuses identical icons. Older recordings are checked in the background.
+Existing icons are preserved. Unsupported or oversized covers do not stop
+audio imports. Podcast icons continue to come from RSS.
+
 Albums open in **Disc & track** order. Spool reads numeric tags such as
 `02/03` and `10/12`, as well as vinyl sides like `B2`. When track tags are
 missing, it checks for filename prefixes like `2-10 Finale.flac` or `03 Song.mp3`.

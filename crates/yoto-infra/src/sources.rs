@@ -5,6 +5,14 @@ pub fn import(
     store: &AssetStore,
     selection: &ImportSelection,
 ) -> Result<(MediaItem, Asset, MediaRecipe, Asset)> {
+    import_with_cover(tools, store, selection, |_, _| None)
+}
+pub(crate) fn import_with_cover(
+    tools: &Tools,
+    store: &AssetStore,
+    selection: &ImportSelection,
+    cover: impl FnOnce(&std::path::Path, u32) -> Option<IconReference>,
+) -> Result<(MediaItem, Asset, MediaRecipe, Asset)> {
     let ImportSelection::LocalFile { path } = selection;
     if !path.is_file() {
         return Err(Failure::Validation(messages::AUDIO_FILE_MISSING.into()));
@@ -64,5 +72,12 @@ pub fn import(
         chapters: vec![],
     };
     media.set_chapters(tags.chapters)?;
+    // Podcast artwork is supplied by RSS and can be episode-specific.
+    if !media.podcast() {
+        media.icon = tags.cover.and_then(|index| cover(path, index));
+        if let Some(album) = &mut media.album {
+            album.artwork_checked = tags.cover.is_none() || media.icon.is_some();
+        }
+    }
     Ok((media, original, recipe, waveform))
 }

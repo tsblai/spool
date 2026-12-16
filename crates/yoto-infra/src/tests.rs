@@ -2469,3 +2469,88 @@ async fn manual_books_move_tag_and_preserve_recipes() -> Result<()> {
     svc.db.verify()?;
     Ok(())
 }
+
+#[tokio::test]
+async fn embedded_album_art_import_and_legacy_scan() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let service = Service::isolated(profile.clone(), tools(), [8; 32])?;
+    let cover = dir.path().join("front.png");
+    let color = [30u8, 90, 220, 255];
+    image::RgbaImage::from_pixel(256, 192, image::Rgba(color))
+        .save(&cover)
+        .unwrap();
+    let mut selections = Vec::new();
+    for ext in ["mp3", "flac", "m4a"] {
+        let path = dir.path().join(format!("track.{ext}"));
+        assert!(
+            std::process::Command::new(&service.tools.ffmpeg)
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-i"])
+                .arg(&cover)
+                .args([
+                    "-map",
+                    "0:a",
+                    "-map",
+                    "1:v",
+                    "-c:v",
+                    "copy",
+                    "-disposition:v",
+                    "attached_pic",
+                    "-metadata:s:v",
+                    "comment=Cover (front)",
+                    "-metadata",
+                    "album=Blue"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        selections.push(ImportSelection::LocalFile { path });
+    }
+    let worker = service.start();
+    service.execute(Command::Import(selections)).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while service.snapshot().unwrap().media.len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    let _ = worker.await;
+    let mut items = service.snapshot()?.media;
+    let Some(IconReference::Local { asset }) = items[0].icon else {
+        panic!("no cover")
+    };
+    for m in &items {
+        assert!(matches!(m.icon,Some(IconReference::Local{asset:a}) if a==asset));
+        assert!(m.album.as_ref().unwrap().artwork_checked);
+    }
+    let pixels = service
+        .execute(Command::ReadPixelArt(asset))
+        .await?
+        .into_pixel_art()?;
+    assert_eq!(pixels.pixels, [[color; 16]; 16]);
+    // Simulate an old import and an explicitly cleared icon.
+    items[0].icon = None;
+    items[0].album.as_mut().unwrap().artwork_checked = false;
+    service
+        .db
+        .put(Table::Media, &items[0].id.to_string(), &items[0])?;
+    service.db.update_media_icon(items[1].id, None)?;
+    let worker = service.start();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while service.media(items[0].id).unwrap().icon.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(service.media(items[0].id)?.icon,Some(IconReference::Local{asset:a}) if a==asset)
+    );
+    assert!(service.media(items[1].id)?.icon.is_none());
+    worker.abort();
+    Ok(())
+}

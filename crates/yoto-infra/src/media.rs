@@ -40,6 +40,7 @@ fn album_position(disc: &str, track: &str) -> AlbumPosition {
 }
 
 pub(crate) struct ImportTags {
+    pub cover: Option<u32>,
     pub album: AlbumMetadata,
     pub title: String,
     pub author: String,
@@ -141,6 +142,36 @@ impl Tools {
             .unwrap_or("FFmpeg")
             .into())
     }
+    /// Copy just the tagged still image, never a frame from a video track.
+    pub(crate) fn extract_cover(&self, input: &Path, index: u32, output: &Path) -> Result<()> {
+        let mut cmd = command(&self.ffmpeg);
+        cmd.args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(input)
+        .args([
+            "-map",
+            &format!("0:{index}"),
+            "-frames:v",
+            "1",
+            "-c:v",
+            "copy",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
+        let output_data =
+            crate::process::output(cmd, 8_000_000, std::time::Duration::from_secs(20))?;
+        if !output_data.status.success() || output_data.stdout.is_empty() {
+            return Err(Failure::Media("Could not read the embedded cover".into()));
+        }
+        std::fs::write(output, output_data.stdout).map_err(storage)
+    }
     pub fn probe(&self, path: &Path) -> Result<AudioInfo> {
         self.probe_import(path).map(|p| p.0)
     }
@@ -160,6 +191,9 @@ impl Tools {
         }
         #[derive(Deserialize)]
         struct Stream {
+            index: Option<u32>,
+            #[serde(default)]
+            disposition: std::collections::BTreeMap<String, u32>,
             #[serde(default)]
             tags: std::collections::BTreeMap<String, String>,
             codec_name: Option<String>,
@@ -193,6 +227,19 @@ impl Tools {
             return Err(Failure::Media("Probe metadata too large".into()));
         }
         let p: Probe = serde_json::from_slice(&out.stdout).map_err(media_error)?;
+        let cover = p
+            .streams
+            .iter()
+            .filter(|s| {
+                s.codec_type.as_deref() == Some("video")
+                    && s.disposition.get("attached_pic") == Some(&1)
+            })
+            .min_by_key(|s| {
+                !s.tags
+                    .values()
+                    .any(|v| v.to_ascii_lowercase().contains("front"))
+            })
+            .and_then(|s| s.index);
         let stream = p
             .streams
             .into_iter()
@@ -220,6 +267,7 @@ impl Tools {
                 .unwrap_or_default()
         };
         let mut album = AlbumMetadata {
+            artwork_checked: false,
             position: Some(album_position(
                 &tag(&[
                     "disc",
@@ -326,6 +374,7 @@ impl Tools {
                     .ok_or_else(|| Failure::Media("No channels".into()))?,
             },
             ImportTags {
+                cover,
                 album,
                 title,
                 author,

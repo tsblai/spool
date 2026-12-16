@@ -102,22 +102,58 @@ impl Database {
         self.changed_tables(&[Table::Media, Table::Asset, Table::Recipe]);
         Ok(())
     }
+    pub(crate) fn existing_icon(&self, hash: &str) -> Result<Option<Asset>> {
+        self.lock()?
+            .query_row(
+                "SELECT payload FROM assets WHERE json_extract(payload,'$.value.extension')='png'
+             AND json_extract(payload,'$.value.sha256')=?1 LIMIT 1",
+                [hash],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage)?
+            .map(|json| decode(&json))
+            .transpose()
+    }
     pub(crate) fn set_album(
         &self,
         id: MediaId,
         original: AssetId,
         album: &AlbumMetadata,
+        icon: Option<IconReference>,
     ) -> Result<()> {
-        let json = serde_json::to_string(album).map_err(storage)?;
-        // A legacy album may already have a manually assigned name. Only fill
-        // missing position data, and never apply a scan to a replaced recording.
-        self.lock()?.execute(
-            "UPDATE media_items SET payload=CASE
-             WHEN json_extract(payload,'$.value.album') IS NULL THEN json_set(payload,'$.value.album',json(?2))
-             ELSE json_set(payload,'$.value.album.position',json_extract(?2,'$.position')) END
-             WHERE id=?1 AND json_extract(payload,'$.value.original')=?3
-             AND json_extract(payload,'$.value.album.position') IS NULL",
-            params![id.to_string(),json,original.to_string()]).map_err(storage)?;
+        let db = self.lock()?;
+        let json: Option<String> = db
+            .query_row(
+                "SELECT payload FROM media_items WHERE id=?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some(json) = json else { return Ok(()) };
+        let mut m: MediaItem = decode(&json)?;
+        if m.original != original {
+            return Ok(());
+        }
+        let tags = m.album.get_or_insert_with(|| album.clone());
+        if tags.position.is_none() {
+            tags.position = album.position;
+        }
+        if !tags.artwork_checked && m.icon.is_none() {
+            m.icon = icon;
+        }
+        tags.artwork_checked = true;
+        let payload = serde_json::to_string(&Envelope {
+            version: 1,
+            value: m,
+        })
+        .map_err(storage)?;
+        db.execute(
+            "UPDATE media_items SET payload=?2 WHERE id=?1",
+            params![id.to_string(), payload],
+        )
+        .map_err(storage)?;
         self.changed_tables(&[Table::Media]);
         Ok(())
     }
@@ -817,6 +853,9 @@ impl Database {
             .map_err(storage)?;
         let mut media: MediaItem = decode(&json)?;
         media.icon = icon;
+        if let Some(album) = &mut media.album {
+            album.artwork_checked = true;
+        }
         let json = serde_json::to_string(&Envelope {
             version: 1,
             value: media,

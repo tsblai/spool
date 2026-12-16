@@ -37,6 +37,9 @@ pub struct Asset {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AlbumMetadata {
+    /// Avoid reopening older recordings without embedded covers on each launch.
+    #[serde(default)]
+    pub artwork_checked: bool,
     /// None means an older recording has not been probed for track order yet.
     #[serde(default)]
     pub position: Option<AlbumPosition>,
