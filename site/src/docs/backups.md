@@ -36,7 +36,7 @@ Importing never replaces anything: the imported library is created in a new fold
 
 ## Export an original
 
-In `Library`, select a recording and choose `Show in File Browser` under `More options`. This reveals the original file in place. If library encryption is enabled, the file remains encrypted.
+In `Library`, select a recording and choose `Show in file browser` under `More options`. This reveals the original file in place. If library encryption is enabled, the file remains encrypted.
 
 ## Clean up unused files
 

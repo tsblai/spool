@@ -82,7 +82,7 @@ appear in **Other audio** until its tags have been read.
 
 ## Sync a book to Yoto
 
-**Playlists → Download to Library** links a fully downloaded audio playlist to
+**Playlists → Download to library** links a fully downloaded audio playlist to
 its local book. Both views show a checkmark for the selected account. Downloading
 doesn’t upload anything. Use **Sync to Yoto** to update the original playlist
 after editing the book. Run Download again to link an older download.

@@ -4176,7 +4176,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                             let source = target.clone();
                             let download = Button::new(element_id("download-playlist", &key))
                                 .icon(IconName::Download)
-                                .tooltip("Download to Library")
+                                .tooltip("Download to library")
                                 .accessibility_label(format!("Download {}", row.title))
                                 .disabled(view.podcast_stop.is_some() || row.tracks == Some(0))
                                 .on_click(cx.listener(move |v, _, _, cx| {
@@ -4217,7 +4217,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                                     .id(element_id("playlist-synced", &key))
                                                     .tooltip(|window, cx| {
                                                         gpui_kit::component::tooltip::Tooltip::new(
-                                                            "Synced to Library",
+                                                            "Synced to library",
                                                         )
                                                         .build(window, cx)
                                                     })

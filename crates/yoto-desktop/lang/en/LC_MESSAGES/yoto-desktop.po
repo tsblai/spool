@@ -2383,7 +2383,7 @@ msgstr "Original kept"
 
 #: src/ui/trim.rs
 msgid "Afficher dans le gestionnaire de fichiers"
-msgstr "Show in File Browser"
+msgstr "Show in file browser"
 
 #: src/ui/trim.rs
 msgid "Découper l’audio"
