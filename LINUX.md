@@ -52,7 +52,7 @@ membership, including automatic podcast or album grouping. New books appear
 under `assets/Books/` when library encryption is off.
 
 Spool writes the book title to the Album tag of each managed recording using
-Mutagen. **Rename** and **Restore name** also update current members. Source
+Mutagen. **Rename** also updates current members. Source
 files outside Spool, artist tags, chapter marks and playlists are unchanged.
 The managed recordings are staged before the catalogue switches to the new
 versions. Allow space for the selection. An unsupported tag format cancels

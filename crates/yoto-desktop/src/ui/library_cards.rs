@@ -314,25 +314,6 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     false,
                     cx,
                 ));
-            if view.snapshot.library_names.contains_key(&key) {
-                row = row.child(theme::pill(
-                    Button::new("reset-card")
-                        .label(label("Restore name", "Nom d’origine"))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.send(
-                                Command::RenameLibraryCard {
-                                    key: key.clone(),
-                                    title: String::new(),
-                                },
-                                cx,
-                            )
-                        })),
-                    Look::Ghost,
-                    Height::Small,
-                    false,
-                    cx,
-                ));
-            }
         }
     }
     if !view.selected_media_set.is_empty() || view.selected_media.is_some() {
