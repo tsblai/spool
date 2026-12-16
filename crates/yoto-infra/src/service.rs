@@ -615,6 +615,7 @@ impl Service {
         let db = Database::open(&profile.join("catalogue.db"), &key)?;
         let auth = TokenBroker::new(&profile)?;
         let store = AssetStore::new(profile, key)?;
+        store.organize(&db)?;
         let (tx, rx) = std::sync::mpsc::channel();
         let playback = Arc::new(Mutex::new(PreviewStatus::Stopped));
         let audio_state = playback.clone();
@@ -891,7 +892,18 @@ impl Service {
                 }
             }
             let _scanner = AbortScan(scanner);
+            let mut organized = None;
             loop {
+                let generations = [Table::Media, Table::Recipe, Table::Playlist, Table::Asset]
+                    .map(|t| service.db.table_generation(t));
+                if !service.store.encrypted && organized != Some(generations) {
+                    let owner = service.clone();
+                    match tokio::task::spawn_blocking(move || owner.store.organize(&owner.db)).await
+                    {
+                        Ok(Ok(())) => organized = Some(generations),
+                        _ => eprintln!("Unable to organize library assets"),
+                    }
+                }
                 let db = service.clone();
                 let jobs = tokio::task::spawn_blocking(move || db.db.list::<Job>(Table::Job)).await;
                 let jobs = match jobs {

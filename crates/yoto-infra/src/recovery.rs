@@ -183,12 +183,13 @@ fn finish_plain_backup(
         .map_err(storage)?;
     let stage = tempfile::tempdir_in(root).map_err(storage)?;
     let target = AssetStore::new(stage.path().into(), *key)?;
+    let paths = crate::assets::layout::load(&source.join("assets"))?;
     for row in query
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(storage)?
     {
         let asset: Asset = crate::db::decode(&row.map_err(storage)?)?;
-        let path = source.join("assets").join(format!("{}.yma", asset.id));
+        let path = crate::assets::layout::resolve(&source.join("assets"), &paths, asset.id)?;
         let written = target.put_id(&path, &asset.extension, asset.id)?;
         if written.sha256 != asset.sha256 || written.bytes != asset.bytes {
             return Err(Failure::Storage(
@@ -211,6 +212,7 @@ pub fn backup(db: &Database, store: &AssetStore, destination: &Path, recovery: &
     let temp = tempfile::tempdir_in(parent).map_err(storage)?;
     crate::assets::private(temp.path())?;
     if !store.encrypted {
+        let _paths = store.paths.lock().map_err(storage)?;
         db.convert(&temp.path().join("catalogue.db"), Some(&store.key))?;
         finish_plain_backup(
             temp.path(),

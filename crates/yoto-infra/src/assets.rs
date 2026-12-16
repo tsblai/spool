@@ -1,3 +1,5 @@
+#[path = "asset_layout.rs"]
+pub(crate) mod layout;
 use crate::storage;
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305,
@@ -15,6 +17,7 @@ use zeroize::Zeroizing;
 const CHUNK: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"YOTOAS01";
 pub struct AssetStore {
+    pub(crate) paths: std::sync::Mutex<layout::Paths>,
     pub(crate) root: PathBuf,
     pub(crate) encrypted: bool,
     pub(crate) key: Zeroizing<[u8; 32]>,
@@ -39,6 +42,9 @@ impl Lease {
 impl AssetStore {
     pub fn new(root: PathBuf, key: [u8; 32]) -> Result<Self> {
         for dir in [root.join("assets"), root.join("leases")] {
+            if dir.is_symlink() {
+                return Err(storage("Library directory cannot be a symlink"));
+            }
             fs::create_dir_all(&dir).map_err(storage)?;
             private(&dir)?;
         }
@@ -51,6 +57,11 @@ impl AssetStore {
             }
         }
         Ok(Self {
+            paths: std::sync::Mutex::new(if crate::library::encrypted(&root) {
+                layout::Paths::new()
+            } else {
+                layout::load(&root.join("assets"))?
+            }),
             encrypted: crate::library::encrypted(&root),
             root,
             key: Zeroizing::new(key),
@@ -154,7 +165,15 @@ impl AssetStore {
     pub fn materialize(&self, asset: &Asset) -> Result<Lease> {
         let lease = self.lease(&asset.extension)?;
         let mut output = lease.file.reopen().map_err(storage)?;
-        let mut input = File::open(self.path(asset.id)).map_err(storage)?;
+        let mut input = {
+            let paths = self.paths.lock().map_err(storage)?;
+            File::open(layout::resolve(
+                &self.root.join("assets"),
+                &paths,
+                asset.id,
+            )?)
+            .map_err(storage)?
+        };
         if !self.encrypted {
             if std::io::copy(&mut input, &mut output).map_err(storage)? != asset.bytes
                 || crate::recovery::checksum(lease.path())? != asset.sha256.as_str()
@@ -223,10 +242,11 @@ impl AssetStore {
         dest.sync_all().map_err(storage)
     }
     pub fn inventory(&self) -> Result<Vec<AssetId>> {
+        let paths = self.paths.lock().map_err(storage)?;
         std::fs::read_dir(self.root.join("assets"))
             .map_err(storage)?
             .filter_map(|entry| match entry {
-                Ok(entry) => entry
+                Ok(entry) if entry.path().extension().is_some_and(|s| s == "yma") => entry
                     .path()
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -234,12 +254,14 @@ impl AssetStore {
                         serde_json::from_value::<AssetId>(serde_json::Value::String(s.into())).ok()
                     })
                     .map(Ok),
+                Ok(_) => None,
                 Err(error) => Some(Err(storage(error))),
             })
+            .chain(paths.keys().copied().map(Ok))
             .collect()
     }
     pub fn delete(&self, id: AssetId) -> Result<()> {
-        fs::remove_file(self.path(id)).map_err(storage)
+        self.remove_indexed(id)
     }
 }
 pub(crate) fn private(path: &Path) -> Result<()> {

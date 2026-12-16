@@ -138,19 +138,7 @@ pub(crate) fn apply(root: &Path, key: [u8; 32]) -> Result<()> {
     let copy = Database::open(&dest, &key)?;
     copy.verify()?;
     let rows = copy.list::<Asset>(Table::Asset)?;
-    let names: std::collections::HashSet<_> =
-        rows.iter().map(|a| format!("{}.yma", a.id)).collect();
-    for entry in fs::read_dir(root.join("assets")).map_err(storage)? {
-        let entry = entry.map_err(storage)?;
-        let name = entry.file_name();
-        if !entry.file_type().map_err(storage)?.is_file()
-            || !(name == ".plaintext" || names.contains(name.to_string_lossy().as_ref()))
-        {
-            return Err(storage(
-                "Unexpected files in the assets folder. Conversion cancelled to preserve them.",
-            ));
-        }
-    }
+    source.verify_inventory(&rows)?;
     for asset in rows {
         let file = source.materialize(&asset)?;
         target.put_id(file.path(), &asset.extension, asset.id)?;

@@ -85,9 +85,23 @@ are left untouched.
 In **Account and sync**, use **Encrypt library** to change storage for the
 whole library. Encryption starts on. Close all clients and reopen to apply
 the choice. Allow enough disk space for a temporary copy. With encryption off,
-anyone with file access can read the SQLite catalog and media. Internal asset
-names stay stable. Backups remain encrypted and the desktop keyring still
+anyone with file access can read the SQLite catalog and media. Encrypted libraries keep opaque filenames.
+Backups remain encrypted and the desktop keyring still
 holds credentials and the library key.
+
+### Files in an unencrypted library
+
+Under `~/Audio/Spool/assets`, **Podcasts**, **Albums**, **Internet Archive**,
+**AudioVault** and **Other audio** hold the original recordings. Album artists,
+books and shows become folders when available. **Waveforms**, **Artwork** and
+**Yoto** hold waveform data, images and prepared tracks separately.
+
+The first launch moves existing files in place. Repeated titles get numbered
+suffixes. Spool keeps a hidden `.spool-paths.json` index and uses the same asset
+IDs for playlists, playback and backups. Rename books inside Spool. Avoid
+manually moving or editing managed files, removing the index, or opening a
+migrated library with an older build. Use **Export library** for a portable
+backup. Enabling encryption returns files to anonymous encrypted storage.
 
 ## Update
 

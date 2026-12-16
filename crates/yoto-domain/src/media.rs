@@ -74,6 +74,39 @@ pub struct MediaChapter {
     pub title: String,
 }
 impl MediaItem {
+    pub fn library_group(&self) -> (&'static str, &str, &str, &'static str) {
+        let Provenance::LocalFile { name: source } = &self.provenance;
+        let (kind, name, artist, category) = if source.starts_with("archive-")
+            && source.ends_with(".audio")
+            && !self.author.is_empty()
+        {
+            ("archive", self.author.trim(), "", "Internet Archive")
+        } else if source.starts_with("vault-")
+            && source.ends_with(".audio")
+            && !self.author.is_empty()
+        {
+            ("vault", self.author.trim(), "", "AudioVault")
+        } else if self.podcast() && !self.author.trim().is_empty() {
+            ("podcast", self.author.trim(), "", "Podcast")
+        } else if let Some(album) = self.album.as_ref().filter(|a| !a.name.trim().is_empty()) {
+            ("album", album.name.trim(), album.artist.trim(), "Album")
+        } else {
+            ("other", "", "", "Audio")
+        };
+        (kind, name, artist, category)
+    }
+    pub fn library_key(&self) -> String {
+        let (kind, name, artist, _) = self.library_group();
+        let normalize = |s: &str| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let name_key = normalize(name);
+        format!("{kind}:{}:{name_key}{}", name_key.len(), normalize(artist))
+    }
+
     pub fn podcast(&self) -> bool {
         let Provenance::LocalFile { name } = &self.provenance;
         name.starts_with("podcast-") && name.ends_with(".audio")

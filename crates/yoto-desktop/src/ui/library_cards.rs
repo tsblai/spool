@@ -17,30 +17,8 @@ pub(super) struct Card {
 }
 impl Card {
     pub(super) fn new(m: &MediaItem, names: &BTreeMap<String, String>) -> Self {
-        let Provenance::LocalFile { name: source } = &m.provenance;
-        let (kind, name, artist, category) = if source.starts_with("archive-")
-            && source.ends_with(".audio")
-            && !m.author.is_empty()
-        {
-            ("archive", m.author.trim(), "", "Internet Archive")
-        } else if source.starts_with("vault-") && source.ends_with(".audio") && !m.author.is_empty()
-        {
-            ("vault", m.author.trim(), "", "AudioVault")
-        } else if m.podcast() && !m.author.trim().is_empty() {
-            ("podcast", m.author.trim(), "", "Podcast")
-        } else if let Some(album) = m.album.as_ref().filter(|a| !a.name.trim().is_empty()) {
-            ("album", album.name.trim(), album.artist.trim(), "Album")
-        } else {
-            ("other", "", "", "Audio")
-        };
-        let normalize = |s: &str| {
-            s.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase()
-        };
-        let name_key = normalize(name);
-        let key = format!("{kind}:{}:{name_key}{}", name_key.len(), normalize(artist));
+        let (_, name, artist, category) = m.library_group();
+        let key = m.library_key();
         let title = names.get(&key).cloned().unwrap_or_else(|| {
             if name.is_empty() {
                 label("Other audio", "Autres audios").to_string()
