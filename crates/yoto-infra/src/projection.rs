@@ -44,6 +44,7 @@ pub enum InterfacePart {
         sync: BTreeMap<RemoteCollection, RemoteSyncState>,
     },
     Sync(BTreeMap<RecipeId, MediaSyncState>),
+    SyncUpdates(BTreeMap<RecipeId, MediaSyncState>),
 }
 impl InterfaceDelta {
     pub fn apply(self, snapshot: &mut Snapshot) -> Vec<u64> {
@@ -70,6 +71,7 @@ impl InterfaceDelta {
                 InterfacePart::Mappings(v) => snapshot.mappings = v,
                 InterfacePart::Bindings(v) => snapshot.bindings = v,
                 InterfacePart::Sync(v) => snapshot.sync_states = v,
+                InterfacePart::SyncUpdates(v) => snapshot.sync_states.extend(v),
                 InterfacePart::Remote {
                     active,
                     cards,
@@ -134,7 +136,9 @@ impl Service {
             }
             let clock = scheduler + 1;
             let layout_changed = since.get(clock + 1) != versions.get(clock + 1);
-            if layout_changed || since.get(clock).is_none_or(|seq| *seq > versions[clock]) {
+            let reload_jobs =
+                layout_changed || since.get(clock).is_none_or(|seq| *seq > versions[clock]);
+            if reload_jobs {
                 parts.push(InterfacePart::Jobs(self.db.jobs_page(0, 200)?));
             } else if since[clock] != versions[clock] {
                 parts.push(InterfacePart::JobUpdates(
@@ -166,10 +170,8 @@ impl Service {
                     sync: current.map(|c| c.sync.clone()).unwrap_or_default(),
                 });
             }
-            if remote_changed
-                || changed(Table::Mapping)
-                || since.get(clock + 2) != versions.get(clock + 2)
-            {
+            let sync_changed = since.get(clock + 2) != versions.get(clock + 2);
+            if remote_changed || changed(Table::Mapping) || (sync_changed && reload_jobs) {
                 let active = self.remote.lock().map_err(storage)?.active.clone();
                 let states = if let Some(active) = active {
                     let mut states = self.db.recipe_states(&active)?;
@@ -186,6 +188,13 @@ impl Service {
                     BTreeMap::new()
                 };
                 parts.push(InterfacePart::Sync(states));
+            } else if sync_changed
+                && let Some(active) = self.remote.lock().map_err(storage)?.active.clone()
+            {
+                let updates = self.db.recipe_states_since(&active, Some(since[clock]))?;
+                if !updates.is_empty() {
+                    parts.push(InterfacePart::SyncUpdates(updates));
+                }
             }
             if versions == self.interface_revisions(&versions)? {
                 return Ok(InterfaceDelta {

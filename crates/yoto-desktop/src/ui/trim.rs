@@ -381,6 +381,11 @@ impl TrimPanel {
         self.status.clear();
         cx.notify();
     }
+    pub(super) fn encoding(&self, recipe: RecipeId) -> bool {
+        self.editing.as_ref().is_some_and(
+            |draft| matches!(draft.preparation,Preparation::Encoding(id) if id==recipe),
+        )
+    }
     pub fn apply_snapshot(&mut self, snapshot: &Snapshot, cx: &mut Context<Self>) {
         if let Some(media) = snapshot.media.iter().find(|m| m.id == self.media.id) {
             self.media = media.clone();

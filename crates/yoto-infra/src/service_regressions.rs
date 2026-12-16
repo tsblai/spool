@@ -1516,6 +1516,18 @@ async fn indexed_scheduler_projects_latest_recipe_and_only_changed_progress() {
         .await
         .unwrap();
     let mut playlist = streaming();
+    let mut another = streaming();
+    let other_recipe = RecipeId::new();
+    another.chapters[0].tracks[0].media = TrackMedia::Local {
+        media: MediaId::new(),
+        recipe: other_recipe,
+    };
+    service
+        .enqueue(JobRequest::Publish {
+            account: account.clone(),
+            snapshot: Box::new(another),
+        })
+        .unwrap();
     let recipe = RecipeId::new();
     playlist.chapters[0].tracks[0].media = TrackMedia::Local {
         media: MediaId::new(),
@@ -1553,7 +1565,13 @@ async fn indexed_scheduler_projects_latest_recipe_and_only_changed_progress() {
         failure: Failure::Connection,
     };
     service.save_job(&job).unwrap();
-    service.interface_changes(&rev).unwrap().apply(&mut ui);
+    let delta = service.interface_changes(&rev).unwrap();
+    assert!(delta.parts.iter().any(|part|matches!(part,crate::projection::InterfacePart::SyncUpdates(updates) if updates.len()==1 && updates.contains_key(&recipe))));
+    delta.apply(&mut ui);
+    assert!(matches!(
+        ui.sync_states[&other_recipe],
+        MediaSyncState::Uploading { .. }
+    ));
     assert!(matches!(ui.sync_states.get(&recipe),Some(MediaSyncState::Failed{job,..}) if *job==id));
     job.id = JobId::new();
     job.state = JobState::Cancelled;

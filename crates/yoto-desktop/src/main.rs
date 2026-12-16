@@ -17,6 +17,19 @@ fn main() {
     }
     choose_language();
     if let Err(e) = launch() {
+        if matches!(
+            e.downcast_ref::<yoto_domain::Failure>(),
+            Some(yoto_domain::Failure::Storage(_))
+        ) && yoto_infra::default_profile()
+            .is_ok_and(|profile| yoto_infra::recovery::upgrade_in_progress(&profile))
+        {
+            rfd::MessageDialog::new()
+                .set_title(ui::PRODUCT_NAME)
+                .set_description("Spool is already backing up your library before an upgrade. Keep the first instance running. Its window will open automatically when the upgrade finishes.")
+                .set_level(rfd::MessageLevel::Info)
+                .show();
+            return;
+        }
         diagnostics::record(format_args!("Application launch failed: {e}"));
         eprintln!("{e}");
         // A double-clicked app has no terminal: a launch failure must be visible on screen.

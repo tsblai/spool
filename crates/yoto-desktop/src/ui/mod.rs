@@ -329,7 +329,39 @@ impl AppView {
             drop(snapshot);
             self.revisions = revisions;
             if !delta.parts.is_empty() {
+                let changed: std::collections::BTreeSet<_> = delta
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        InterfacePart::JobUpdates(jobs) => Some(jobs.iter().map(|j| j.id)),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
                 delta.apply(Arc::make_mut(&mut self.snapshot));
+                // Only notify panels following one of these in-flight operations.
+                for job in self
+                    .snapshot
+                    .jobs
+                    .iter()
+                    .filter(|job| changed.contains(&job.id))
+                {
+                    match &job.request {
+                        JobRequest::Publish { snapshot, .. } => {
+                            if let Some(editor) = self.editors.get(&snapshot.id) {
+                                editor.update(cx, |e, cx| e.apply_snapshot(&self.snapshot, cx));
+                            }
+                        }
+                        JobRequest::Encode { recipe } => {
+                            for panel in self.trims.values() {
+                                if panel.read(cx).encoding(*recipe) {
+                                    panel.update(cx, |p, cx| p.apply_snapshot(&self.snapshot, cx));
+                                }
+                            }
+                        }
+                        JobRequest::Import { .. } => {}
+                    }
+                }
                 cx.notify();
             }
             return;
@@ -1427,15 +1459,23 @@ impl PreparedSnapshot {
     }
     fn refresh(mut self, delta: InterfaceDelta) -> Self {
         use InterfacePart::*;
-        // Repeated progress reports do not change playlist badges, media, or editor state.
+        // The playlist badge stays the same through queuing, running and retry.
+        let active = |state: &JobState| {
+            matches!(
+                state,
+                JobState::Queued | JobState::Running { .. } | JobState::Retry { .. }
+            )
+        };
         // Defer these patches until the view releases the worker's last snapshot reference.
         if delta.parts.iter().all(|part| match part {
-            Scheduler(_) => true,
+            Scheduler(_) | SyncUpdates(_) => true,
             JobUpdates(jobs) => jobs.iter().all(|job| {
-                matches!(job.state, JobState::Running { .. })
-                    && self.snapshot.jobs.iter().any(|old| {
-                        old.id == job.id && matches!(old.state, JobState::Running { .. })
-                    })
+                active(&job.state)
+                    && self
+                        .snapshot
+                        .jobs
+                        .iter()
+                        .any(|old| old.id == job.id && active(&old.state))
             }),
             _ => false,
         }) {
@@ -1498,7 +1538,7 @@ impl PreparedSnapshot {
                         })
                     })
                 }
-                Accounts(_) | Mappings(_) | Sync(_) | Scheduler(_) => {}
+                Accounts(_) | Mappings(_) | Sync(_) | SyncUpdates(_) | Scheduler(_) => {}
             }
         }
         let s = Arc::make_mut(&mut self.snapshot);

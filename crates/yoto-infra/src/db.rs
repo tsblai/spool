@@ -215,6 +215,14 @@ impl Database {
                 tx.commit().map_err(storage)?;
             }
         }
+        // These optional lookup indexes can also be added to existing v5 catalogues.
+        // No job or receipt is rewritten when an index is installed.
+        if c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .map_err(storage)?
+            >= 5
+        {
+            job_index::ensure_lookup_indexes(&c)?;
+        }
         Ok(Self {
             connection: Mutex::new(c),
             path: path.to_owned(),
@@ -1269,20 +1277,7 @@ impl Database {
         for p in self.list::<Playlist>(Table::Playlist)? {
             playlist(&p);
         }
-        let jobs = self.list::<Job>(Table::Job)?;
-        for j in &jobs {
-            if let JobRequest::Publish { snapshot, .. } = &j.request {
-                playlist(snapshot);
-            }
-        }
-        for j in jobs {
-            if let JobState::Completed {
-                output: JobOutput::Encoded { asset },
-            } = j.state
-            {
-                roots.insert(asset);
-            }
-        }
+        job_index::extend_asset_roots(&*self.lock()?, &mut roots)?;
         Ok(roots)
     }
     pub fn purge_account(&self, account: &AccountId) -> Result<()> {
@@ -1588,8 +1583,7 @@ fn delete_media_tx(
             .flat_map(|c| &c.tracks)
             .any(|t| matches!(t.media,TrackMedia::Local{recipe,..} if ids.contains(&recipe)))
     };
-    for value in records(Table::Job)? {
-        let job: Job = serde_json::from_value(value).map_err(storage)?;
+    for job in job_index::related_jobs(tx, media, &ids)? {
         let related = match &job.request {
             JobRequest::Encode { recipe } => ids.contains(recipe),
             JobRequest::Publish { snapshot, .. } => refers(snapshot),

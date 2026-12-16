@@ -235,6 +235,39 @@ pub fn backup(db: &Database, store: &AssetStore, destination: &Path, recovery: &
     std::fs::rename(temp.path(), destination).map_err(storage)?;
     Ok(())
 }
+// The owner cannot answer bridge requests during its pre-migration backup.
+// An OS lock, unlike a flag file, is released even after abnormal termination.
+const UPGRADE_LOCK: &str = ".catalogue-upgrade.lock";
+
+fn mark_upgrade(profile: &Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(profile.join(UPGRADE_LOCK))
+        .map_err(storage)?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(storage)?;
+    Ok(file)
+}
+
+pub fn upgrade_in_progress(profile: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(profile.join(UPGRADE_LOCK)) else {
+        return false;
+    };
+    fs2::FileExt::try_lock_shared(&file).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+#[test]
+fn upgrade_indicator_expires_when_owner_exits() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(!upgrade_in_progress(root.path()));
+    let owner = mark_upgrade(root.path()).unwrap();
+    assert!(upgrade_in_progress(root.path()));
+    drop(owner);
+    assert!(!upgrade_in_progress(root.path()));
+}
+
 pub fn migration_backup(
     connection: &rusqlite::Connection,
     path: &Path,
@@ -244,6 +277,7 @@ pub fn migration_backup(
     let parent = path
         .parent()
         .ok_or_else(|| Failure::Storage("Catalogue has no directory".into()))?;
+    let _upgrade = mark_upgrade(parent)?;
     let backups = parent.join("backups");
     std::fs::create_dir_all(&backups).map_err(storage)?;
     crate::assets::private(&backups)?;

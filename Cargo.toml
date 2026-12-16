@@ -22,3 +22,14 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 opt-level = 2
 [profile.dev.package.gpui-component]
 opt-level = 2
+
+# Local Linux installs run the dev build. Keep full-library migration backups
+# from spending minutes in unoptimized per-block encryption and hashing.
+[profile.dev.package."chacha20@0.9.1"]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package."sha2@0.10.9"]
+opt-level = 3

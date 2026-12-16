@@ -1,5 +1,79 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn ensure_lookup_indexes(c: &Connection) -> Result<()> {
+    c.execute_batch("
+        CREATE INDEX IF NOT EXISTS jobs_imported_media ON jobs(json_extract(payload,'$.value.state.Completed.output.Imported.media'))
+        WHERE json_extract(payload,'$.value.state.Completed.output.Imported.media') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS jobs_encoding_recipe ON jobs(json_extract(payload,'$.value.request.Encode.recipe'))
+        WHERE json_extract(payload,'$.value.request.Encode.recipe') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS jobs_encoded_asset ON jobs(json_extract(payload,'$.value.state.Completed.output.Encoded.asset'))
+        WHERE json_extract(payload,'$.value.state.Completed.output.Encoded.asset') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS recipe_jobs ON job_recipes(recipe,job);
+    ").map_err(storage)
+}
+
+// Asset collection must preserve all published images, including images referenced
+// only by an old receipt. Imports and unsuccessful local encodes contribute no roots.
+pub(super) fn extend_asset_roots(c: &Connection, roots: &mut BTreeSet<AssetId>) -> Result<()> {
+    let mut publications = c
+        .prepare("SELECT payload FROM jobs INDEXED BY jobs_owner WHERE account IS NOT NULL")
+        .map_err(storage)?;
+    let mut rows = publications.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let job: Job = decode(&row.get::<_, String>(0).map_err(storage)?)?;
+        if let JobRequest::Publish { snapshot, .. } = job.request {
+            roots.extend(snapshot.image_assets());
+        }
+    }
+    let mut encoded = c
+        .prepare(
+            "SELECT json_extract(payload,'$.value.state.Completed.output.Encoded.asset')
+        FROM jobs INDEXED BY jobs_encoded_asset
+        WHERE json_extract(payload,'$.value.state.Completed.output.Encoded.asset') IS NOT NULL",
+        )
+        .map_err(storage)?;
+    let mut rows = encoded.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let id: String = row.get(0).map_err(storage)?;
+        roots.insert(serde_json::from_value(serde_json::Value::String(id)).map_err(storage)?);
+    }
+    Ok(())
+}
+
+// Collect candidates before mutating any records in the deletion transaction.
+pub(super) fn related_jobs(
+    c: &Connection,
+    media: MediaId,
+    recipes: &BTreeSet<RecipeId>,
+) -> Result<Vec<Job>> {
+    let mut q = c
+        .prepare(
+            "WITH cuts AS (SELECT value FROM json_each(?1))
+        SELECT payload FROM jobs WHERE rowid IN (
+            SELECT rowid FROM jobs INDEXED BY jobs_imported_media
+              WHERE json_extract(payload,'$.value.state.Completed.output.Imported.media')=?2
+            UNION ALL
+            SELECT rowid FROM jobs INDEXED BY jobs_encoding_recipe
+              WHERE json_extract(payload,'$.value.request.Encode.recipe') IS NOT NULL
+                AND json_extract(payload,'$.value.request.Encode.recipe') IN cuts
+            UNION ALL
+            SELECT j.rowid FROM job_recipes r INDEXED BY recipe_jobs JOIN jobs j ON j.id=r.job
+              WHERE r.recipe IN cuts
+        ) ORDER BY rowid",
+        )
+        .map_err(storage)?;
+    q.query_map(
+        params![
+            serde_json::to_string(recipes).map_err(storage)?,
+            media.to_string()
+        ],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(storage)?
+    .map(|row| decode(&row.map_err(storage)?))
+    .collect()
+}
 
 const DUE: &str = "SELECT id,payload FROM jobs INDEXED BY jobs_due
  WHERE scheduled_at<=?1 ORDER BY scheduled_at,rowid";
@@ -85,19 +159,46 @@ impl Database {
         &self,
         account: &AccountId,
     ) -> Result<BTreeMap<RecipeId, MediaSyncState>> {
-        // Only read the latest state per recipe. Completed snapshots stay in the archive.
+        self.recipe_states_since(account, None)
+    }
+
+    pub(crate) fn recipe_states_since(
+        &self,
+        account: &AccountId,
+        since: Option<u64>,
+    ) -> Result<BTreeMap<RecipeId, MediaSyncState>> {
+        // A phase change only affects the recipes in the changed publication.
+        // Keep confirmed mappings authoritative even if a newer job fails.
+        let affected = if since.is_some() {
+            "AND r.recipe IN (
+                SELECT changes.recipe FROM jobs recent INDEXED BY jobs_updates
+                JOIN job_recipes changes ON changes.job=recent.id
+                WHERE recent.changed_seq>?2 AND changes.account=?1
+             ) AND NOT EXISTS (
+                SELECT 1 FROM mapping_refs m WHERE m.account=?1 AND m.recipe=r.recipe
+             )"
+        } else {
+            ""
+        };
         let c = self.lock()?;
         let mut q = c
-            .prepare(
+            .prepare(&format!(
                 "WITH latest AS (
-          SELECT r.recipe,max(j.rowid) AS pos FROM job_recipes r JOIN jobs j ON j.id=r.job
-          WHERE r.account=?1 GROUP BY r.recipe)
-          SELECT latest.recipe,j.id,j.state,CASE WHEN j.state='Failed'
-          THEN json_extract(j.payload,'$.value.state.Failed.failure') END
-          FROM latest JOIN jobs j ON j.rowid=latest.pos",
-            )
+            SELECT r.recipe,max(j.rowid) AS pos FROM job_recipes r JOIN jobs j ON j.id=r.job
+            WHERE r.account=?1 {affected} GROUP BY r.recipe)
+            SELECT latest.recipe,j.id,j.state,CASE WHEN j.state='Failed'
+            THEN json_extract(j.payload,'$.value.state.Failed.failure') END
+            FROM latest JOIN jobs j ON j.rowid=latest.pos"
+            ))
             .map_err(storage)?;
-        let mut rows = q.query([account.as_str()]).map_err(storage)?;
+        let mut rows = match since {
+            Some(seq) => q.query(params![
+                account.as_str(),
+                i64::try_from(seq).map_err(storage)?
+            ]),
+            None => q.query([account.as_str()]),
+        }
+        .map_err(storage)?;
         let mut result = BTreeMap::new();
         while let Some(row) = rows.next().map_err(storage)? {
             let get = |i| row.get::<_, String>(i).map_err(storage);
@@ -198,6 +299,15 @@ mod tests {
         )
         .unwrap();
         drop(c);
+        let mut roots = BTreeSet::new();
+        extend_asset_roots(&*db.lock().unwrap(), &mut roots).unwrap();
+        let JobState::Completed {
+            output: JobOutput::Encoded { asset },
+        } = j.state
+        else {
+            unreachable!()
+        };
+        assert!(roots.contains(&asset));
         assert!(db.next_job(100).unwrap().is_none());
         assert_eq!(db.next_wake().unwrap(), None);
         j.state = JobState::Queued;
