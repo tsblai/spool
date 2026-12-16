@@ -518,3 +518,8 @@ impl PodcastFeed {
         self.order.get(name).copied().unwrap_or(usize::MAX)
     }
 }
+
+/// Store the display author separately from the source artist used for grouping.
+pub fn book_author_key(key: &str) -> String {
+    format!("author:{key}")
+}

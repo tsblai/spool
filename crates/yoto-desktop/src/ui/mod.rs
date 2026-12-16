@@ -1718,6 +1718,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         | Command::DeletePlaylist(_)
         | Command::AddMedia { .. }
         | Command::DeleteRecipe { .. }
+        | Command::SetBookAuthor { .. }
         | Command::RenameLibraryCard { .. }
         | Command::UpdateMedia { .. }
         | Command::SetMediaIcon { .. }

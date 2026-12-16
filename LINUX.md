@@ -252,3 +252,13 @@ refresh. Manage contributions directly in MinusPod.
 The offline tests run during installation. To check a live instance, set
 `SPOOL_TEST_AD_MP3` to a disposable synthetic MP3 with a clear sponsor break
 and run `cargo test -p yoto-desktop podcast::minuspod::tests::live_cut -- --ignored --nocapture`.
+
+## Editing the local library
+
+Right-click a book in **Books** and choose **Change author**. Clear the field
+to restore the imported author. This changes the local display and search
+without changing the source artist, podcast identity or Yoto playlist.
+
+Right-click a file in **Files** or inside a book and choose **Rename file**.
+Enter a title without the extension. Spool manages its own filenames and
+leaves the original source file alone.

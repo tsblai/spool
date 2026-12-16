@@ -2313,6 +2313,14 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
         })
         .await
         .unwrap();
+    let key = service.snapshot().unwrap().media[0].library_key();
+    service
+        .execute(Command::SetBookAuthor {
+            key: key.clone(),
+            author: " Alice ".into(),
+        })
+        .await
+        .unwrap();
     drop(service);
     let service = Service::isolated(profile.clone(), tools(), [41; 32]).unwrap();
     let snap = service.snapshot().unwrap();
@@ -2322,6 +2330,15 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
             .all(|m| m.album_position().label().as_deref() == Some("2-10"))
     );
     assert_eq!(snap.library_names["album:test"], "Night music");
+    assert_eq!(snap.library_names[&book_author_key(&key)], "Alice");
+    assert_eq!(snap.media[0].library_key(), key);
+    service
+        .execute(Command::SetBookAuthor {
+            key,
+            author: String::new(),
+        })
+        .await
+        .unwrap();
     assert!(
         snap.media
             .iter()

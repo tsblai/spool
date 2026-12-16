@@ -114,6 +114,10 @@ pub enum Command {
         key: Option<String>,
         title: String,
     },
+    SetBookAuthor {
+        key: String,
+        author: String,
+    },
     RenameLibraryCard {
         key: String,
         title: String,
@@ -1026,6 +1030,7 @@ impl Service {
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
+            | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
@@ -1845,6 +1850,7 @@ impl Service {
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
+            | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
@@ -1936,6 +1942,7 @@ impl Service {
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
             | Command::AssignBook { .. }
+            | Command::SetBookAuthor { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaChapters { .. }
@@ -2094,6 +2101,11 @@ impl Service {
             Command::CollectGarbage => {
                 let count = self.collect_garbage()?;
                 Ok(Reply::Data(serde_json::json!({"reclaimed_assets":count})))
+            }
+            Command::SetBookAuthor { key, author } => {
+                self.db
+                    .commit_book(&[], Some((&book_author_key(&key), author.trim())))?;
+                Ok(Reply::Updated)
             }
             Command::RenameLibraryCard { key, title } => {
                 self.edit_book(None, Some(key), title)?;

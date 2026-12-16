@@ -1,4 +1,8 @@
 use super::*;
+use gpui_kit::component::{
+    WindowExt,
+    menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
+};
 use gpui_kit::prelude::FluentBuilder;
 use theme::{Height, Look};
 fn label(en: &'static str, fr: &'static str) -> &'static str {
@@ -26,10 +30,14 @@ impl Card {
                 name.to_owned()
             }
         });
+        let subtitle = names
+            .get(&book_author_key(&key))
+            .cloned()
+            .unwrap_or_else(|| artist.to_owned());
         Self {
             key,
             title,
-            subtitle: artist.to_owned(),
+            subtitle,
             kind: category,
         }
     }
@@ -157,6 +165,7 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         } else {
                             theme::thumbnail(&card.key, 64., 14.)
                         }))
+                        .context_menu(edit_menu(Edit::Author(card.key.clone()), cx))
                 })),
         )
         .into_any_element()
@@ -467,4 +476,104 @@ fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement +
         cx,
     );
     div().flex().gap(px(8.)).child(add).child(create)
+}
+
+#[derive(Clone)]
+pub(super) enum Edit {
+    Author(String),
+    File(MediaId),
+}
+
+pub(super) fn edit_menu(
+    target: Edit,
+    cx: &Context<AppView>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+    let owner = cx.entity().downgrade();
+    let action = match target {
+        Edit::Author(_) => label("Change author", "Modifier l’auteur"),
+        Edit::File(_) => label("Rename file", "Renommer le fichier"),
+    };
+    move |menu, _, _| {
+        let owner = owner.clone();
+        let target = target.clone();
+        menu.item(PopupMenuItem::new(action).on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |v, cx| {
+                let initial = match &target {
+                    Edit::Author(key) => v
+                        .search_index
+                        .iter()
+                        .find(|r| &r.card.key == key)
+                        .map(|r| r.card.subtitle.clone()),
+                    Edit::File(id) => v
+                        .snapshot
+                        .media
+                        .iter()
+                        .find(|m| m.id == *id)
+                        .map(|m| m.title.clone()),
+                };
+                let Some(initial) = initial else { return };
+                let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+                let target = target.clone();
+                let owner = cx.entity().downgrade();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let input = field.clone();
+                    let owner = owner.clone();
+                    let edit = target.clone();
+                    let save = theme::pill(
+                        Button::new("save-library-edit")
+                            .label(label("Save", "Enregistrer"))
+                            .on_click(move |_, window, cx| {
+                                let text = input.read(cx).value().trim().to_owned();
+                                let _ = owner.update(cx, |v, cx| {
+                                    let command = match &edit {
+                                        Edit::Author(key) => Command::SetBookAuthor {
+                                            key: key.clone(),
+                                            author: text,
+                                        },
+                                        Edit::File(id) => {
+                                            let Some(m) =
+                                                v.snapshot.media.iter().find(|m| m.id == *id)
+                                            else {
+                                                return;
+                                            };
+                                            Command::UpdateMedia {
+                                                media: *id,
+                                                metadata: MediaMetadata {
+                                                    title: text,
+                                                    author: m.author.clone(),
+                                                    tags: m.tags.clone(),
+                                                },
+                                            }
+                                        }
+                                    };
+                                    v.send(command, cx);
+                                });
+                                window.close_dialog(cx);
+                            }),
+                        Look::Primary,
+                        Height::Medium,
+                        false,
+                        cx,
+                    );
+                    dialog.title(action).w(px(440.)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(theme::field(Input::new(&field)))
+                            .when(matches!(target, Edit::Author(_)), |d| {
+                                d.child(theme::note(
+                                    label(
+                                        "Clear to restore the original author.",
+                                        "Effacez pour restaurer l’auteur d’origine.",
+                                    )
+                                    .to_owned(),
+                                ))
+                            })
+                            .child(save),
+                    )
+                });
+            });
+        }))
+    }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use gpui_kit::component::{
     Icon,
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
 };
 use gpui_kit::prelude::FluentBuilder;
 use theme::{Height, Look};
@@ -227,6 +227,10 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                     Look::Soft(&theme::PEACH),
                                     40.,
                                     false,
+                                    cx,
+                                ))
+                                .context_menu(library_cards::edit_menu(
+                                    library_cards::Edit::File(id),
                                     cx,
                                 )),
                         ),
@@ -599,11 +603,13 @@ mod tests {
         });
         let album = Card::new(&m, &names).key;
         assert_ne!(album, other);
+        names.insert(book_author_key(&album), "Alice".into());
         names.insert(album.clone(), "Favourites".to_owned());
         m.album.as_mut().unwrap().name = " greatest  HITS ".into();
         let card = Card::new(&m, &names);
         assert_eq!(card.key, album);
         assert!(card.search(&m).contains("favourites"));
+        assert!(card.search(&m).contains("alice"));
         m.album.as_mut().unwrap().artist = "B".into();
         assert_ne!(album, Card::new(&m, &names).key);
         m.provenance = Provenance::LocalFile {
