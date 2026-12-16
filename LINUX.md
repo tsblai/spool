@@ -87,6 +87,12 @@ with the same title and no album artist. **Other audio** holds untagged files.
 The first launch scans older local imports in the background. A file may
 appear in **Other audio** until its tags have been read.
 
+To refresh all existing originals in a closed library, run
+`cargo run --locked -p yoto-infra --example refresh_library` from the checkout.
+The tool checks each file, fills missing title and artwork information, and
+organizes managed paths without starting pending imports or Yoto uploads.
+It leaves manually named tracks and existing icons in place.
+
 ## Compress a book
 
 Open a book and choose **Compress** beside **Sync to Yoto**. This appears only

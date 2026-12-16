@@ -161,6 +161,103 @@ pub(crate) fn apply(root: &Path, key: [u8; 32]) -> Result<()> {
     finish(root)
 }
 
+/// Refresh existing metadata under the normal exclusive profile lock, without
+/// starting the scheduler, changing job states or contacting remote services.
+pub fn refresh_metadata(root: &Path, tools: &crate::media::Tools) -> Result<usize> {
+    use fs2::FileExt;
+    use yoto_domain::{IconReference, MediaItem};
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("instance.lock"))
+        .map_err(storage)?;
+    lock.try_lock_exclusive().map_err(storage)?;
+    if !root.join("catalogue.db").is_file() || requested(root) != encrypted(root) {
+        return Err(storage("Open Spool to finish library setup first"));
+    }
+    let key = if encrypted(root) {
+        assets::library_key(root)?
+    } else {
+        [0; 32]
+    };
+    let db = Database::open(&root.join("catalogue.db"), &key)?;
+    db.verify()?;
+    let store = AssetStore::new(root.to_owned(), key)?;
+    let items = db.list::<MediaItem>(Table::Media)?;
+    let mut feeds = db.podcasts()?;
+    let mut covers = std::collections::BTreeMap::new();
+    let save_png = |file: &Path| -> Result<_> {
+        let hash = crate::recovery::checksum(file)?;
+        if let Some(asset) = db.existing_png(&hash)?
+            && !store.missing(asset.id)?
+        {
+            return Ok(asset.id);
+        }
+        let asset = store.put(file, "png")?;
+        db.put(Table::Asset, &asset.id.to_string(), &asset)?;
+        Ok(asset.id)
+    };
+    for item in &items {
+        let asset = db
+            .get::<Asset>(Table::Asset, &item.original.to_string())?
+            .ok_or_else(|| storage("Missing original"))?;
+        let input = store.materialize(&asset)?;
+        let (_, tags) = tools.probe_import(input.path())?;
+        let mut icon = None;
+        if let Some(index) = tags.cover
+            && (item.icon.is_none() || item.podcast())
+        {
+            let raw = store.lease("image")?;
+            tools.extract_cover(input.path(), index, raw.path())?;
+            if item.icon.is_none() {
+                let png = store.lease("png")?;
+                crate::media::prepare_icon(raw.path(), png.path())?;
+                icon = Some(IconReference::Local {
+                    asset: save_png(png.path())?,
+                });
+            }
+            // Only use a common embedded show image. Episode-specific images remain local icons.
+            if item.podcast()
+                && feeds
+                    .get(&item.library_key())
+                    .is_some_and(|f| f.cover.is_none())
+            {
+                let hash = crate::recovery::checksum(raw.path())?;
+                use std::collections::btree_map::Entry;
+                match covers.entry(item.library_key()) {
+                    Entry::Vacant(e) => {
+                        e.insert(Some((hash, raw)));
+                    }
+                    Entry::Occupied(mut e) => {
+                        if e.get()
+                            .as_ref()
+                            .is_some_and(|(previous, _)| previous != &hash)
+                        {
+                            e.insert(None);
+                        }
+                    }
+                }
+            }
+        }
+        db.set_album(item.id, item.original, &tags.album, &tags.title, icon)?;
+    }
+    for (key, cover) in covers {
+        if let Some((_, raw)) = cover
+            && let Some(feed) = feeds.get_mut(&key)
+        {
+            let png = store.lease("png")?;
+            crate::media::read_image(raw.path())?
+                .save(png.path())
+                .map_err(storage)?;
+            feed.cover = Some(save_png(png.path())?);
+            db.put(Table::Remote, &format!("rss:{key}"), feed)?;
+        }
+    }
+    store.organize(&db)?;
+    db.verify()?;
+    Ok(items.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

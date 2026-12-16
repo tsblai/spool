@@ -281,6 +281,16 @@ impl AssetStore {
                 }
             }
         }
+        // A first publication can own the only full cover before its receipt.
+        for job in db.indexed_jobs("account IS NOT NULL AND state!='Completed'", [])? {
+            if let JobRequest::Publish { snapshot, .. } = job.request
+                && let Some(id) = snapshot.metadata.cover
+            {
+                planned.entry(id).or_insert_with(|| {
+                    Path::new("Artwork/Covers").join(component(&snapshot.title))
+                });
+            }
+        }
         let mut moving = Paths::new();
         let mut reserved = BTreeSet::new();
         for (id, stem) in planned {
