@@ -24,159 +24,279 @@ pub fn encode(command: &PlayerCommand) -> Result<(&'static str, Value)> {
  PlayerCommand::DisplayPreview{icon}=>("display/preview",json!({"uri":format!("yoto:#{icon}"),"timeout":5,"animated":0})),
  PlayerCommand::Events=>("events/request",json!({})),PlayerCommand::Status=>("status/request",json!({}))})
 }
-/// Ephemeral command session. A disconnect never queues physical commands for replay.
-pub async fn send(device: &Device, token: &str, command: &PlayerCommand) -> Result<CommandResult> {
-    if !device.online {
-        return Err(Failure::Validation(
-            "The selected player is offline.".into(),
-        ));
-    }
-    availability(device, command)?;
-    let mut options = MqttOptions::new(
-        format!("DASH{}", device.id),
-        "wss://aqrphjqbp3u2z-ats.iot.eu-west-2.amazonaws.com/mqtt",
-        443,
-    );
-    options.set_transport(Transport::wss_with_default_config());
-    options.set_keep_alive(Duration::from_secs(30));
-    options.set_credentials(
-        format!(
-            "{}?x-amz-customauthorizer-name=PublicJWTAuthorizer",
-            device.id
-        ),
-        token,
-    );
-    send_transport(device, command, options).await
-}
-async fn send_transport(
-    device: &Device,
-    command: &PlayerCommand,
-    options: MqttOptions,
-) -> Result<CommandResult> {
-    let (suffix, payload) = encode(command)?;
-    let (client, mut events) = AsyncClient::new(options, 8);
-    let prefix = format!("device/{}", device.id);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    // Card replies have no action discriminator. Waiting for a matching
-    // response would hold the per-device lock until the entire deadline expires.
-    let send_only = matches!(
-        command,
-        PlayerCommand::Start { .. }
-            | PlayerCommand::Stop
-            | PlayerCommand::Pause
-            | PlayerCommand::Resume
-    );
-    let mut sent = false;
-    let mut queued = false;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, timeout};
 
-    loop {
-        let event = match tokio::time::timeout_at(deadline, events.poll()).await {
-            Err(_) => {
-                return if sent {
-                    Ok(CommandResult::Sent)
-                } else {
-                    Err(Failure::Connection)
-                };
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Live {
+    pub connected: bool,
+    pub status: Value,
+    pub playback: Value,
+    pub updated: u64,
+}
+impl Live {
+    fn observe(&mut self, prefix: &str, topic: &str, value: &Value) {
+        if topic == format!("{prefix}/data/status") {
+            let data = value.get("status").unwrap_or(value);
+            if !data.is_object() {
+                return;
             }
-            Ok(Err(_)) => {
-                return Err(if sent {
-                    Failure::Ambiguous
-                } else {
-                    Failure::Connection
-                });
+            self.status = data.clone();
+        } else if topic == format!("{prefix}/data/events") {
+            let data = value
+                .get("events")
+                .or_else(|| value.get("event"))
+                .filter(|v| v.is_object())
+                .unwrap_or(value);
+            if !data.is_object() {
+                return;
             }
-            Ok(Ok(event)) => event,
-        };
-        match event {
-            Event::Incoming(Packet::ConnAck(_)) if !send_only => {
-                client
-                    .subscribe(format!("{prefix}/response"), QoS::AtMostOnce)
-                    .await
-                    .map_err(|_| Failure::Connection)?;
-                client
-                    .subscribe(format!("{prefix}/data/status"), QoS::AtMostOnce)
-                    .await
-                    .map_err(|_| Failure::Connection)?;
-                client
-                    .subscribe(format!("{prefix}/data/events"), QoS::AtMostOnce)
-                    .await
-                    .map_err(|_| Failure::Connection)?;
+            if let (Some(old), Some(new)) = (
+                self.playback["eventUtc"].as_u64(),
+                data["eventUtc"].as_u64(),
+            ) && old > new
+            {
+                return;
             }
-            Event::Incoming(Packet::ConnAck(_) | Packet::SubAck(_)) if !queued => {
-                client
-                    .publish(
-                        format!("{prefix}/command/{suffix}"),
-                        QoS::AtMostOnce,
-                        false,
-                        serde_json::to_vec(&payload).map_err(crate::storage)?,
-                    )
-                    .await
-                    .map_err(|_| Failure::Connection)?;
-                queued = true;
+            if data.get("playbackStatus").is_some()
+                || data.get("position").is_some()
+                || data.get("trackKey").is_some()
+            {
+                self.playback = data.clone();
+                self.updated = crate::now();
             }
-            Event::Outgoing(Outgoing::Publish(_)) if queued => {
-                // rumqttc reports this event after flushing the transport.
-                // Delivery to the physical player remains unconfirmed.
-                if send_only {
-                    return Ok(CommandResult::Sent);
-                }
-                sent = true;
-            }
-            Event::Incoming(Packet::Publish(p)) => {
-                if p.retain || !sent {
-                    continue;
-                }
-                if p.payload.len() > 64_000 {
-                    return Err(Failure::Compatibility("Player response too large".into()));
-                }
-                let status: Value = serde_json::from_slice(&p.payload)
-                    .map_err(|_| Failure::Compatibility("Invalid player response".into()))?;
-                if p.topic == format!("{prefix}/response") {
-                    let body = status
-                        .get("status")
-                        .and_then(|s| s.get("req_body"))
-                        .and_then(Value::as_str)
-                        .and_then(|b| serde_json::from_str::<Value>(b).ok());
-                    if response_matches(&status, command, &payload)
-                        && body.as_ref() == Some(&payload)
-                    {
-                        if status
-                            .get("status")
-                            .and_then(Value::as_object)
-                            .is_some_and(|s| s.values().any(|v| v.as_str() == Some("FAIL")))
-                        {
-                            return Err(Failure::Validation(
-                                "The player rejected the command".into(),
-                            ));
-                        }
-                        client.disconnect().await.map_err(|_| Failure::Connection)?;
-                        return Ok(CommandResult::Accepted);
+        }
+    }
+}
+struct Request {
+    command: PlayerCommand,
+    reply: oneshot::Sender<Result<CommandResult>>,
+}
+#[derive(Clone)]
+pub(crate) struct Link {
+    tx: mpsc::Sender<Request>,
+    live: watch::Receiver<Live>,
+    viewed: watch::Sender<Option<Instant>>,
+    created: Instant,
+}
+impl Link {
+    pub(crate) fn open(device: &Device, token: &str) -> Self {
+        let mut options = MqttOptions::new(
+            format!("DASH{}", device.id),
+            "wss://aqrphjqbp3u2z-ats.iot.eu-west-2.amazonaws.com/mqtt",
+            443,
+        );
+        options.set_transport(Transport::wss_with_default_config());
+        options.set_keep_alive(Duration::from_secs(30));
+        options.set_credentials(
+            format!(
+                "{}?x-amz-customauthorizer-name=PublicJWTAuthorizer",
+                device.id
+            ),
+            token,
+        );
+        Self::start(&device.id, options)
+    }
+    fn start(id: &DeviceId, options: MqttOptions) -> Self {
+        let (tx, rx) = mpsc::channel(1);
+        let (updates, live) = watch::channel(Live::default());
+        let (viewed, seen) = watch::channel(None);
+        let prefix = format!("device/{id}");
+        tokio::spawn(async move {
+            // Drop the entire MQTT event loop on disconnect, including unsent packets.
+            // Only a fresh request can create another transport.
+            let _ = drive(prefix, options, rx, updates, seen).await;
+        });
+        Self {
+            tx,
+            live,
+            viewed,
+            created: Instant::now(),
+        }
+    }
+    pub(crate) fn expired(&self) -> bool {
+        self.tx.is_closed()
+    }
+    pub(crate) fn retry(&self) -> bool {
+        self.expired() && self.created.elapsed() >= Duration::from_secs(15)
+    }
+    pub(crate) fn read(&self) -> Live {
+        if self.expired() {
+            return Live::default();
+        }
+        self.viewed.send_replace(Some(Instant::now()));
+        self.live.borrow().clone()
+    }
+    pub(crate) async fn send(&self, command: PlayerCommand) -> Result<CommandResult> {
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .send(Request { command, reply })
+            .await
+            .map_err(|_| Failure::Connection)?;
+        timeout(Duration::from_secs(18), result)
+            .await
+            .map_err(|_| Failure::Ambiguous)?
+            .map_err(|_| Failure::Ambiguous)?
+    }
+}
+
+struct TransportLoop {
+    client: AsyncClient,
+    events: rumqttc::EventLoop,
+    prefix: String,
+    updates: watch::Sender<Live>,
+}
+impl TransportLoop {
+    async fn poll(&mut self) -> Result<Event> {
+        let event = self.events.poll().await.map_err(|_| Failure::Connection)?;
+        if let Event::Incoming(Packet::Publish(p)) = &event
+            && !p.retain
+            && p.payload.len() <= 64_000
+            && let Ok(data) = serde_json::from_slice::<Value>(&p.payload)
+        {
+            self.updates
+                .send_modify(|live| live.observe(&self.prefix, &p.topic, &data));
+        }
+        Ok(event)
+    }
+    async fn connect(&mut self) -> Result<()> {
+        let mut remaining = 3;
+        while remaining > 0 {
+            match self.poll().await? {
+                Event::Incoming(Packet::ConnAck(_)) => {
+                    for topic in ["response", "data/status", "data/events"] {
+                        self.client
+                            .subscribe(format!("{}/{topic}", self.prefix), QoS::AtMostOnce)
+                            .await
+                            .map_err(|_| Failure::Connection)?;
                     }
-                } else if sent
-                    && matches!(
-                        command,
-                        PlayerCommand::Events
-                            | PlayerCommand::Status
-                            | PlayerCommand::BluetoothState
-                    )
-                    && observation_matches(command, &p.topic, &prefix, p.retain)
+                }
+                Event::Incoming(Packet::SubAck(ack)) => {
+                    if ack
+                        .return_codes
+                        .iter()
+                        .any(|c| matches!(c, rumqttc::SubscribeReasonCode::Failure))
+                    {
+                        return Err(Failure::Connection);
+                    }
+                    remaining -= 1;
+                }
+                _ => {}
+            }
+        }
+        self.updates.send_modify(|v| v.connected = true);
+        Ok(())
+    }
+    async fn publish(&mut self, suffix: &str, payload: &Value) -> Result<()> {
+        self.client
+            .publish(
+                format!("{}/command/{suffix}", self.prefix),
+                QoS::AtMostOnce,
+                false,
+                serde_json::to_vec(payload).map_err(crate::storage)?,
+            )
+            .await
+            .map_err(|_| Failure::Connection)?;
+        loop {
+            if matches!(self.poll().await?, Event::Outgoing(Outgoing::Publish(_))) {
+                return Ok(());
+            }
+        }
+    }
+    async fn reply(&mut self, command: &PlayerCommand, payload: &Value) -> Result<CommandResult> {
+        if matches!(
+            command,
+            PlayerCommand::Start { .. }
+                | PlayerCommand::Pause
+                | PlayerCommand::Resume
+                | PlayerCommand::Stop
+        ) {
+            return Ok(CommandResult::Sent);
+        }
+        loop {
+            let Event::Incoming(Packet::Publish(p)) =
+                self.poll().await.map_err(|_| Failure::Ambiguous)?
+            else {
+                continue;
+            };
+            if p.retain || p.payload.len() > 64_000 {
+                continue;
+            }
+            let Ok(status) = serde_json::from_slice::<Value>(&p.payload) else {
+                continue;
+            };
+            if observation_matches(command, &p.topic, &self.prefix, false) {
+                return Ok(CommandResult::Observed { status });
+            }
+            if p.topic == format!("{}/response", self.prefix)
+                && response_matches(&status, command, payload)
+            {
+                if status["status"]
+                    .as_object()
+                    .is_some_and(|s| s.values().any(|v| v == "FAIL"))
                 {
-                    client.disconnect().await.map_err(|_| Failure::Connection)?;
-                    return Ok(CommandResult::Observed { status });
+                    return Err(Failure::Validation(
+                        "The player rejected the command".into(),
+                    ));
+                }
+                if !matches!(command, PlayerCommand::Status | PlayerCommand::Events) {
+                    return Ok(CommandResult::Accepted);
                 }
             }
-            Event::Incoming(_) | Event::Outgoing(_) => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return if sent {
-                Ok(CommandResult::Sent)
-            } else {
-                Err(Failure::Connection)
-            };
         }
     }
 }
 
+async fn drive(
+    prefix: String,
+    options: MqttOptions,
+    mut rx: mpsc::Receiver<Request>,
+    updates: watch::Sender<Live>,
+    seen: watch::Receiver<Option<Instant>>,
+) -> Result<()> {
+    let (client, events) = AsyncClient::new(options, 8);
+    let mut link = TransportLoop {
+        client,
+        events,
+        prefix,
+        updates,
+    };
+    timeout(Duration::from_secs(10), link.connect())
+        .await
+        .map_err(|_| Failure::Connection)??;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut used = Instant::now();
+    let mut probe = None::<Instant>;
+    loop {
+        tokio::select! {
+            message=rx.recv()=>{
+                let Some(Request{command,reply})=message else{return Ok(())};
+                if reply.is_closed(){continue}
+                used=Instant::now();
+                let (suffix,payload)=encode(&command)?;
+                timeout(Duration::from_secs(3),link.publish(suffix,&payload)).await.map_err(|_|Failure::Ambiguous)??;
+                let result=timeout(Duration::from_secs(4),link.reply(&command,&payload)).await;
+                let broken=matches!(result,Ok(Err(Failure::Ambiguous)));
+                let _=reply.send(result.unwrap_or(Ok(CommandResult::Sent)));
+                if broken{return Err(Failure::Ambiguous)}
+            }
+            _=tick.tick()=>{
+                let watching=seen.borrow().is_some_and(|t|t.elapsed()<Duration::from_secs(8));
+                if watching {
+                    used=Instant::now();
+                    if probe.is_none_or(|t|t.elapsed()>=Duration::from_secs(60)){
+                        for suffix in ["status/request","events/request"]{
+                            timeout(Duration::from_secs(4),link.publish(suffix,&json!({}))).await.map_err(|_|Failure::Connection)??;
+                        }
+                        probe=Some(Instant::now());
+                    }
+                } else if used.elapsed()>=Duration::from_secs(90){return Ok(())}
+            }
+            event=link.poll()=>{event?;}
+        }
+    }
+}
 fn response_matches(status: &Value, command: &PlayerCommand, payload: &Value) -> bool {
     let resource = match command {
         PlayerCommand::Volume { .. } => "volume",
@@ -323,6 +443,61 @@ mod transport_tests {
         stream.write_all(&wire).await.unwrap();
     }
     #[tokio::test]
+    async fn dashboard_reads_live_messages_then_clears_on_disconnect() {
+        timeout(Duration::from_secs(5), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let link = Link::start(
+                &DeviceId::new("x").unwrap(),
+                MqttOptions::new("DASHx", "127.0.0.1", port),
+            );
+            link.read();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(packet(&mut stream).await.0 >> 4, 1);
+            stream.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+            for _ in 0..3 {
+                let (_, body) = packet(&mut stream).await;
+                stream
+                    .write_all(&[0x90, 3, body[0], body[1], 0])
+                    .await
+                    .unwrap();
+            }
+            for suffix in ["status", "events"] {
+                let (_, body) = packet(&mut stream).await;
+                assert!(
+                    body[2..].starts_with(format!("device/x/command/{suffix}/request").as_bytes())
+                );
+            }
+            publish(
+                &mut stream,
+                "device/x/data/status",
+                json!({"status":{"batteryLevel":72,"cardInserted":true}}),
+                false,
+            )
+            .await;
+            publish(
+                &mut stream,
+                "device/x/data/events",
+                json!({"position":23,"playbackStatus":"playing"}),
+                false,
+            )
+            .await;
+            while link.read().playback["position"] != 23 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(link.read().status["batteryLevel"], 72);
+            assert!(link.read().connected);
+            drop(stream);
+            while !link.expired() {
+                tokio::task::yield_now().await;
+            }
+            assert!(!link.read().connected);
+            assert!(link.read().status.is_null());
+        })
+        .await
+        .unwrap();
+    }
+    #[tokio::test]
     async fn consecutive_card_controls_flush_without_waiting_for_replies() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -335,10 +510,18 @@ mod transport_tests {
             extra: Default::default(),
         };
         let broker = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(packet(&mut stream).await.0 >> 4, 1);
+            stream.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+            for _ in 0..3 {
+                let (header, body) = packet(&mut stream).await;
+                assert_eq!(header >> 4, 8);
+                stream
+                    .write_all(&[0x90, 3, body[0], body[1], 0])
+                    .await
+                    .unwrap();
+            }
             for action in ["start", "pause", "resume", "stop"] {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                assert_eq!(packet(&mut stream).await.0 >> 4, 1);
-                stream.write_all(&[0x20, 2, 0, 0]).await.unwrap();
                 let (header, body) = packet(&mut stream).await;
                 assert_eq!(header, 0x30);
                 let n = u16::from_be_bytes([body[0], body[1]]) as usize;
@@ -347,11 +530,11 @@ mod transport_tests {
                     format!("device/x/command/card/{action}").as_bytes()
                 );
                 // No response. The sender must finish without a timeout or a broker disconnect.
-                assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0);
             }
         });
         let start = tokio::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(2), async {
+            let link = Link::start(&device.id, MqttOptions::new("DASHx", "127.0.0.1", port));
             for command in [
                 PlayerCommand::Start {
                     card: CardId::new("card-one").unwrap(),
@@ -363,9 +546,8 @@ mod transport_tests {
                 PlayerCommand::Resume,
                 PlayerCommand::Stop,
             ] {
-                let options = MqttOptions::new("DASHx", "127.0.0.1", port);
                 assert!(matches!(
-                    send_transport(&device, &command, options).await.unwrap(),
+                    link.send(command).await.unwrap(),
                     CommandResult::Sent
                 ));
             }
@@ -448,7 +630,10 @@ mod transport_tests {
             };
             assert!(availability(&device, &PlayerCommand::Ambient { r: 1, g: 2, b: 3 }).is_err());
             let options = MqttOptions::new("DASHx", "127.0.0.1", port);
-            let result = send_transport(&device, &command, options).await.unwrap();
+            let result = Link::start(&device.id, options)
+                .send(command.clone())
+                .await
+                .unwrap();
             match command {
                 PlayerCommand::Reboot => assert!(matches!(result, CommandResult::Accepted)),
                 PlayerCommand::Status => assert!(

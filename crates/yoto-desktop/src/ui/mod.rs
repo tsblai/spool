@@ -87,6 +87,9 @@ pub struct AppView {
     pub search: Entity<InputState>,
     pub new_title: Entity<InputState>,
     pub status: String,
+    live_monitor: Option<Task<()>>,
+    player_live: BTreeMap<DeviceId, yoto_infra::players::Live>,
+    live_failed: bool,
     loading_players: Option<AccountId>,
     connecting: bool,
     pub creating_playlist: bool,
@@ -119,10 +122,15 @@ impl AppView {
         }
         self.book_title_click = None;
         self.route = route;
+        if self.route != Route::Players {
+            self.live_monitor = None;
+            self.player_live.clear();
+        }
         self.error = None;
         self.status = tr!("Prêt.").into();
         if entering_players {
             self.refresh_players(cx);
+            self.monitor_players(cx);
         }
         if entering_playlists {
             self.refresh_playlists(cx);
@@ -264,6 +272,9 @@ impl AppView {
             new_title,
             status: tr!("Votre collection personnelle, même hors ligne.").into(),
             loading_players: None,
+            live_monitor: None,
+            player_live: BTreeMap::new(),
+            live_failed: false,
             connecting: false,
             creating_playlist: false,
             error: None,
@@ -380,6 +391,7 @@ impl AppView {
             self.refresh_playlists(cx);
             if self.route == Route::Players {
                 self.refresh_players(cx);
+                self.monitor_players(cx);
             }
         }
         cx.notify();
@@ -1778,7 +1790,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         ),
         Command::Disconnect(_) => (tr!("Déconnexion du compte…"), tr!("Compte déconnecté.")),
         Command::SelectAccount(_) => (tr!("Changement de compte…"), tr!("Compte sélectionné.")),
-        Command::RefreshDevices(_) => return None,
+        Command::LivePlayers(_) | Command::RefreshDevices(_) => return None,
         Command::Sync(_) | Command::RefreshPlaylists(_) | Command::RefreshIcons(_) => (
             tr!("Chargement depuis votre compte…"),
             tr!("Données actualisées."),

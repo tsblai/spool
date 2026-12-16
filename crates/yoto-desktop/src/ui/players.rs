@@ -2,7 +2,189 @@ use super::*;
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonRounded};
 use theme::{Height, Look};
 
+use yoto_infra::players::Live;
+
+fn progress(event: &serde_json::Value, age: u64) -> Option<(String, f32)> {
+    let pos = event["position"].as_u64()?;
+    let len = event["trackLength"].as_u64().filter(|n| *n > 0)?;
+    let elapsed = if event["playbackStatus"] == "playing" {
+        age.min(75)
+    } else {
+        0
+    };
+    let pos = pos.saturating_add(elapsed).min(len);
+    Some((
+        format!(
+            "{} / {}",
+            wording::position_text(pos as f64),
+            wording::position_text(len as f64)
+        ),
+        pos as f32 / len as f32,
+    ))
+}
+
+fn dashboard(view: &AppView, id: &DeviceId) -> Div {
+    let mut panel = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .text_size(px(13.));
+    let Some(live) = view.player_live.get(id).filter(|l| l.connected) else {
+        return panel.child(if view.live_failed {
+            "Live updates unavailable"
+        } else {
+            "Connecting to Yoto…"
+        });
+    };
+    let status = &live.status;
+    let event = &live.playback;
+    let mut stats = Vec::new();
+    if let Some(n) = status["batteryLevel"].as_u64().filter(|n| *n <= 100) {
+        stats.push(format!("{n}% battery"));
+    }
+    if status["charging"] == true {
+        stats.push("Charging".into());
+    }
+    if let Some(n) = status["freeDisk"].as_u64() {
+        stats.push(format!("{:.1} GiB free", n as f64 / 1048576.));
+    }
+    if !stats.is_empty() {
+        panel = panel.child(div().truncate().child(stats.join(" · ")));
+    }
+    let title = |id: &str| {
+        let key = id.trim_end_matches('/').rsplit('/').next().unwrap_or(id);
+        view.snapshot
+            .remote
+            .iter()
+            .find(|r| r.card.as_str() == key)
+            .map(|r| r.title.to_string())
+            .unwrap_or_else(|| key.to_owned())
+    };
+    let card = event["cardId"].as_str().filter(|s| !s.is_empty());
+    let physical = event["source"] == "card";
+    match status["cardInserted"]
+        .as_bool()
+        .or(physical.then_some(true))
+    {
+        Some(true) => {
+            let label = status["activeCard"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(card.filter(|_| physical))
+                .map(title)
+                .unwrap_or_else(|| "Unknown title".into());
+            panel = panel.child(div().truncate().child(format!("Inserted · {label}")));
+        }
+        Some(false) => panel = panel.child("No card inserted"),
+        None => {}
+    }
+    let state = event["playbackStatus"]
+        .as_str()
+        .or(status["playingStatus"].as_str())
+        .unwrap_or("Waiting for playback data");
+    let mut line = state.to_owned();
+    if state != "stopped" {
+        for name in [
+            card.map(title),
+            event["chapterTitle"].as_str().map(String::from),
+            event["trackTitle"].as_str().map(String::from),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !name.is_empty() && !line.ends_with(&name) {
+                line.push_str(" · ");
+                line.push_str(&name);
+            }
+        }
+    }
+    panel = panel.child(div().truncate().font_weight(FontWeight::BOLD).child(line));
+    if state != "stopped"
+        && let Some((time, fraction)) =
+            progress(event, yoto_infra::now().saturating_sub(live.updated))
+    {
+        panel = panel.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .rounded_full()
+                        .bg(theme::c(theme::BORDER))
+                        .child(
+                            div()
+                                .h(px(5.))
+                                .rounded_full()
+                                .bg(theme::c(theme::MINT.accent))
+                                .w(relative(fraction)),
+                        ),
+                )
+                .child(time),
+        );
+    }
+    panel
+}
+
 impl AppView {
+    pub(super) fn monitor_players(&mut self, cx: &mut Context<Self>) {
+        self.live_monitor = None;
+        self.player_live.clear();
+        self.live_failed = false;
+        let Some(account) = self.snapshot.active_account.clone() else {
+            return;
+        };
+        let runtime = self.runtime.clone();
+        let service = self.service.clone();
+        self.live_monitor = Some(cx.spawn(async move |weak, cx| {
+            let mut refresh = std::time::Instant::now();
+            loop {
+                let id = account.clone();
+                let service = service.clone();
+                let data = runtime
+                    .spawn(async move {
+                        let reply = service
+                            .execute(Command::LivePlayers(id))
+                            .await
+                            .ok()?
+                            .into_data()
+                            .ok()?;
+                        serde_json::from_value::<BTreeMap<DeviceId, Live>>(reply).ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                let delay = if data.is_some() { 1 } else { 10 };
+                if weak
+                    .update(cx, |view, cx| {
+                        if view.route != Route::Players
+                            || view.snapshot.active_account.as_ref() != Some(&account)
+                        {
+                            return false;
+                        }
+                        if refresh.elapsed() >= Duration::from_secs(45) {
+                            view.refresh_players(cx);
+                            refresh = std::time::Instant::now();
+                        }
+                        view.live_failed = data.is_none();
+                        view.player_live = data.unwrap_or_default();
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(delay))
+                    .await;
+            }
+        }));
+    }
+
     fn players_loading(&self, account: &AccountId) -> bool {
         self.loading_players.as_ref() == Some(account)
             || matches!(
@@ -229,52 +411,60 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
             .toggled(selected)
             .bg(theme::c(theme::SURFACE))
             .rounded(ButtonRounded::Size(px(20.)))
-            .h(px(80.))
+            .h(px(if device.online { 184. } else { 80. }))
             .px(px(14.))
             .flex_1()
-            .min_w(px(220.))
+            .min_w(px(310.))
             .child(
                 div()
                     .w_full()
                     .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(theme::icon_tile(IconName::Speaker, family, 48., 14.))
+                    .flex_col()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(theme::icon_tile(IconName::Speaker, family, 48., 14.))
                             .child(
                                 div()
-                                    .font_weight(FontWeight::EXTRA_BOLD)
-                                    .text_size(px(16.))
-                                    .truncate()
-                                    .child(device.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::c(if device.online {
-                                        theme::MINT.ink
-                                    } else {
-                                        theme::MUTED_WARM
-                                    }))
-                                    .child(theme::dot(if device.online {
-                                        theme::MINT.accent
-                                    } else {
-                                        theme::OFFLINE
-                                    }))
-                                    .child(if device.online {
-                                        tr!("En ligne")
-                                    } else {
-                                        tr!("Hors ligne")
-                                    }),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_size(px(16.))
+                                            .truncate()
+                                            .child(device.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::c(if device.online {
+                                                theme::MINT.ink
+                                            } else {
+                                                theme::MUTED_WARM
+                                            }))
+                                            .child(theme::dot(if device.online {
+                                                theme::MINT.accent
+                                            } else {
+                                                theme::OFFLINE
+                                            }))
+                                            .child(if device.online {
+                                                tr!("En ligne")
+                                            } else {
+                                                tr!("Hors ligne")
+                                            }),
+                                    ),
                             ),
-                    ),
+                    )
+                    .children(device.online.then(|| dashboard(view, &id))),
             )
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.select_device(account.clone(), id.clone(), window, cx)
@@ -488,4 +678,15 @@ mod tests {
         assert_eq!(selected.flatten().unwrap().as_str(), "group-1");
         assert_eq!(editors.len(), 2);
     }
+}
+
+#[::core::prelude::v1::test]
+fn progress_only_advances_during_playback() {
+    let mut event = serde_json::json!({"position":10,"trackLength":40,"playbackStatus":"playing"});
+    assert_eq!(progress(&event, 10).unwrap().1, 0.5);
+    assert_eq!(progress(&event, 70).unwrap().1, 1.);
+    event["playbackStatus"] = "paused".into();
+    assert_eq!(progress(&event, 10).unwrap().1, 0.25);
+    event["trackLength"] = 0.into();
+    assert!(progress(&event, 10).is_none());
 }

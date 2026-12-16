@@ -169,6 +169,7 @@ pub enum Command {
     SelectAccount(AccountId),
     Sync(AccountId),
     RefreshPlaylists(AccountId),
+    LivePlayers(AccountId),
     RefreshDevices(AccountId),
     RefreshIcons(AccountId),
     PlayableCard {
@@ -562,6 +563,7 @@ pub(crate) struct RemoteSnapshot {
     pub(crate) icons: Vec<Icon>,
     pub(crate) sync: BTreeMap<RemoteCollection, RemoteSyncState>,
     sync_generation: u64,
+    links: BTreeMap<DeviceId, crate::players::Link>,
     devices_generation: u64,
     icons_generation: u64,
 }
@@ -581,7 +583,12 @@ fn apply_collection(
         Ok(result) => {
             match result {
                 CollectionResult::Cards(v) => current.cards = v,
-                CollectionResult::Devices(v) => current.devices = v,
+                CollectionResult::Devices(v) => {
+                    current
+                        .links
+                        .retain(|id, _| v.iter().any(|d| d.online && d.id == *id));
+                    current.devices = v;
+                }
                 CollectionResult::Groups(v) => current.groups = v,
                 CollectionResult::Icons(v) => current.icons = v,
             }
@@ -1054,6 +1061,7 @@ impl Service {
             Command::SelectAccount(a)
             | Command::Sync(a)
             | Command::RefreshPlaylists(a)
+            | Command::LivePlayers(a)
             | Command::RefreshDevices(a)
             | Command::RefreshIcons(a)
             | Command::FamilyImages(a) => Some(a.clone()),
@@ -1244,6 +1252,9 @@ impl Service {
         }
         self.db.put(Table::Remote, "active-account", &account)?;
         let mut cache = self.remote.lock().map_err(storage)?;
+        for state in cache.by_account.values_mut() {
+            state.links.clear();
+        }
         cache.active = Some(account);
         cache.epoch = cache.epoch.wrapping_add(1);
         cache.generation = cache.generation.wrapping_add(1);
@@ -1440,6 +1451,53 @@ impl Service {
                 }
             }
             Command::RefreshPlaylists(account) => self.refresh_cloud_playlists(&account).await,
+            Command::LivePlayers(account) => {
+                let needs_token = {
+                    let cache = self.remote.lock().map_err(storage)?;
+                    if cache.active.as_ref() != Some(&account) {
+                        return Err(Failure::Cancelled);
+                    }
+                    let state = cache
+                        .by_account
+                        .get(&account)
+                        .ok_or(Failure::Authentication)?;
+                    state
+                        .devices
+                        .iter()
+                        .any(|d| d.online && state.links.get(&d.id).is_none_or(|link| link.retry()))
+                };
+                let token = if needs_token {
+                    Some(
+                        self.auth
+                            .access(&account, Scope::FamilyDevicesControl)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let mut cache = self.remote.lock().map_err(storage)?;
+                if cache.active.as_ref() != Some(&account) {
+                    return Err(Failure::Cancelled);
+                }
+                let state = cache
+                    .by_account
+                    .get_mut(&account)
+                    .ok_or(Failure::Authentication)?;
+                let mut live = BTreeMap::new();
+                for d in state.devices.iter().filter(|d| d.online) {
+                    if let Some(token) = &token
+                        && state.links.get(&d.id).is_none_or(|l| l.retry())
+                    {
+                        state
+                            .links
+                            .insert(d.id.clone(), crate::players::Link::open(d, token));
+                    }
+                    if let Some(link) = state.links.get(&d.id) {
+                        live.insert(d.id.clone(), link.read());
+                    }
+                }
+                Ok(Reply::Data(serde_json::to_value(live).map_err(storage)?))
+            }
             Command::RefreshDevices(account) => {
                 self.refresh_collection(
                     &account,
@@ -1773,28 +1831,43 @@ impl Service {
                     .auth
                     .access(&account, Scope::FamilyDevicesControl)
                     .await?;
-                let device = self
-                    .remote
-                    .lock()
-                    .map_err(storage)?
-                    .by_account
-                    .get(&account)
-                    .ok_or(Failure::Authentication)?
-                    .devices
-                    .iter()
-                    .find(|d| d.id == device)
-                    .cloned()
-                    .ok_or_else(|| Failure::Validation(messages::SELECT_PLAYER.into()))?;
                 Ok(Reply::Player({
                     let owner = self
                         .players
                         .lock()
                         .await
-                        .entry((account.clone(), device.id.clone()))
+                        .entry((account.clone(), device.clone()))
                         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                         .clone();
                     let _guard = owner.lock().await;
-                    crate::players::send(&device, &token, &command).await?
+                    let link = {
+                        let mut cache = self.remote.lock().map_err(storage)?;
+                        if cache.active.as_ref() != Some(&account) {
+                            return Err(Failure::Cancelled);
+                        }
+                        let state = cache
+                            .by_account
+                            .get_mut(&account)
+                            .ok_or(Failure::Authentication)?;
+                        let d = state
+                            .devices
+                            .iter()
+                            .find(|d| d.id == device)
+                            .ok_or_else(|| Failure::Validation(messages::SELECT_PLAYER.into()))?;
+                        if !d.online {
+                            return Err(Failure::Validation(
+                                "The selected player is offline.".into(),
+                            ));
+                        }
+                        crate::players::availability(d, &command)?;
+                        if state.links.get(&device).is_none_or(|l| l.expired()) {
+                            state
+                                .links
+                                .insert(device.clone(), crate::players::Link::open(d, &token));
+                        }
+                        state.links[&device].clone()
+                    };
+                    link.send(command).await?
                 }))
             }
             Command::DeviceConfig { account, device } => {
@@ -2083,6 +2156,7 @@ impl Service {
             | Command::SelectAccount(_)
             | Command::Sync(_)
             | Command::RefreshPlaylists(_)
+            | Command::LivePlayers(_)
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
@@ -2648,6 +2722,7 @@ impl Service {
             | Command::SaveShortcuts { .. }
             | Command::Sync(_)
             | Command::RefreshPlaylists(_)
+            | Command::LivePlayers(_)
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
