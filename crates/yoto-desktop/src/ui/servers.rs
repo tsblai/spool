@@ -4,6 +4,10 @@ use gpui_kit::component::checkbox::Checkbox;
 use theme::{Height, Look};
 
 pub(super) struct Panel {
+    book_url: Entity<InputState>,
+    book_token: Entity<InputState>,
+    book_status: String,
+    testing_books: bool,
     url: Entity<InputState>,
     token: Entity<InputState>,
     status: Option<Status>,
@@ -15,6 +19,18 @@ impl Panel {
     pub(super) fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
         let url = MinusPod::saved_url().unwrap_or_default();
         Self {
+            book_url: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(crate::podcast::audiobooks::saved_url())
+                    .placeholder("http://127.0.0.1:5002")
+            }),
+            book_token: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Server token")
+            }),
+            book_status: String::new(),
+            testing_books: false,
             url: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(url)
@@ -163,6 +179,51 @@ pub(super) fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     }
     let mut card = theme::card()
         .child(theme::heading("Server services", 19.))
+        .child(theme::meta(
+            "Audiobook job server · tts-audiobook-tool + Reader",
+        ))
+        .child(theme::small_field(Input::new(&panel.book_url)).disabled(panel.testing_books))
+        .child(theme::meta("Token · leave blank to keep the saved token"))
+        .child(theme::small_field(Input::new(&panel.book_token)).disabled(panel.testing_books))
+        .child(theme::pill(
+            Button::new("save-tts")
+                .label("Test & save audiobook server")
+                .on_click(cx.listener(|v, _, window, cx| {
+                    let panel = &mut v.servers;
+                    let url = panel.book_url.read(cx).value().to_string();
+                    let token = panel.book_token.read(cx).value().to_string();
+                    panel
+                        .book_token
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    panel.testing_books = true;
+                    panel.book_status = "Checking connection…".into();
+                    let task = v
+                        .runtime
+                        .spawn(crate::podcast::audiobooks::save(url, token));
+                    cx.spawn(async move |weak, cx| {
+                        let result = task.await;
+                        let _ = weak.update(cx, |view, cx| {
+                            view.servers.testing_books = false;
+                            view.servers.book_status = match result {
+                                Ok(Ok(())) => {
+                                    "Connected. TXT and EPUB imports will be converted to M4B."
+                                        .into()
+                                }
+                                Ok(Err(e)) => e.to_string(),
+                                Err(_) => "Connection interrupted".into(),
+                            };
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                    cx.notify();
+                })),
+            Look::Primary,
+            Height::Small,
+            panel.testing_books,
+            cx,
+        ))
+        .children((!panel.book_status.is_empty()).then(|| theme::note(panel.book_status.clone())))
         .child(theme::meta("MinusPod server URL"))
         .child(theme::small_field(Input::new(&panel.url)).disabled(busy))
         .child(theme::meta(

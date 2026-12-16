@@ -48,6 +48,7 @@ pub struct AppView {
     archive_url: Entity<InputState>,
     vault_title: Entity<InputState>,
     servers: servers::Panel,
+    audiobooks: BTreeMap<std::path::PathBuf, String>,
     radio: radio::Panel,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
@@ -218,6 +219,7 @@ impl AppView {
             search_index,
             job_page: None,
             job_offset: 0,
+            audiobooks: BTreeMap::new(),
             servers: servers::Panel::new(window, cx),
             radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
@@ -276,6 +278,9 @@ impl AppView {
         view.refresh_playlists(cx);
         view.load_media_icons(cx);
         view.resume_import(cx);
+        for receipt in crate::podcast::audiobooks::pending(view.service.profile()) {
+            view.queue_audiobook(receipt, true, cx);
+        }
         view
     }
     fn adopt(&mut self, prepared: PreparedSnapshot, cx: &mut Context<Self>) {
@@ -852,35 +857,68 @@ impl AppView {
         }
         if audio.is_empty() {
             self.report_error(
-                Failure::Validation(
-                    tr!("Déposez des fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…). Les autres fichiers sont ignorés.").into(),
-                ),
+                Failure::Validation("Drop audio files, TXT or EPUB books.".into()),
                 cx,
             );
             return;
         }
         self.navigate(Route::Imports, cx);
-        self.send(
-            Command::Import(
-                audio
-                    .into_iter()
-                    .map(|path| ImportSelection::LocalFile { path })
-                    .collect(),
-            ),
-            cx,
-        );
-        if ignored > 0 {
-            // The import's own completion text replaces the status line, so the skipped
-            // files are reported in a toast that stays until dismissed.
-            self.warn(
-                trn!(
-                    "{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
-                    "{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
-                    ignored
-                ),
-                cx,
-            );
+        let mut files = vec![];
+        for path in audio {
+            if crate::podcast::audiobooks::is_book(&path) {
+                self.queue_audiobook(path, false, cx);
+            } else {
+                files.push(ImportSelection::LocalFile { path });
+            }
         }
+        if !files.is_empty() {
+            self.send(Command::Import(files), cx);
+        }
+        if ignored > 0 {
+            self.warn(format!("Skipped {ignored} unsupported files."), cx);
+        }
+    }
+    fn queue_audiobook(&mut self, path: std::path::PathBuf, resume: bool, cx: &mut Context<Self>) {
+        let label = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        self.audiobooks.insert(
+            path.clone(),
+            if resume {
+                "Resuming audiobook…".into()
+            } else {
+                format!("{label} · preparing")
+            },
+        );
+        let (tx, mut rx) = tokio::sync::watch::channel(String::new());
+        let task = self.runtime.spawn(crate::podcast::audiobooks::run(
+            self.service.clone(),
+            path.clone(),
+            resume,
+            tx,
+        ));
+        cx.spawn(async move |weak, cx| {
+            while rx.changed().await.is_ok() {
+                let status = rx.borrow_and_update().clone();
+                let _ = weak.update(cx, |view, cx| {
+                    view.audiobooks.insert(path.clone(), status);
+                    cx.notify();
+                });
+            }
+            let msg = match task.await {
+                Ok(Ok(msg)) => msg,
+                Ok(Err(e)) => format!("{label} · {e}"),
+                Err(_) => format!("{label} · conversion interrupted"),
+            };
+            let _ = weak.update(cx, |view, cx| {
+                view.audiobooks.insert(path, msg);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     /// A warning toast that stays until the parent dismisses it.
     pub fn warn(&self, text: String, cx: &mut Context<Self>) {
@@ -895,21 +933,21 @@ impl AppView {
     }
     pub fn add_files(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
+            let mut types = AUDIO_EXTENSIONS.to_vec();
+            types.extend(["txt", "epub"]);
             let files = rfd::AsyncFileDialog::new()
-                .set_title(tr!("Ajouter vos fichiers audio"))
-                .add_filter(tr!("Audio"), AUDIO_EXTENSIONS)
+                .set_title("Add audio or books")
+                .add_filter("Audio, TXT and EPUB", &types)
                 .pick_files()
                 .await;
             if let Some(files) = files {
-                let selections = files
+                let paths = files
                     .into_iter()
-                    .map(|f| ImportSelection::LocalFile {
-                        path: f.path().to_owned(),
-                    })
-                    .collect();
+                    .map(|f| f.path().to_owned())
+                    .collect::<Vec<_>>();
+                let (files, ignored) = partition_imports(&paths);
                 let _ = weak.update(cx, |view, cx| {
-                    view.navigate(Route::Imports, cx);
-                    view.send(Command::Import(selections), cx);
+                    view.queue_drop(files, ignored.len(), 0, cx);
                 });
             }
         })
@@ -1250,17 +1288,19 @@ fn expand_drop(
             stack.extend(children.into_iter().rev());
         }
     }
-    let (audio, ignored) = partition_audio(&files);
+    let (audio, ignored) = partition_imports(&files);
     (audio, ignored.len(), unreadable)
 }
-/// Dropped files split into audio to import and the rest, by extension, ignoring case.
-fn partition_audio(
+/// Dropped files split into audio and books to import and the rest, by extension, ignoring case.
+fn partition_imports(
     paths: &[std::path::PathBuf],
 ) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     paths.iter().cloned().partition(|path| {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        crate::podcast::audiobooks::is_book(path)
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
     })
 }
 /// Audio formats accepted by the file picker and by drag-and-drop.
@@ -1856,18 +1896,22 @@ mod tests {
             "d/sans-extension",
             "e/Berceuse.FlAc",
             "f/Book.M4B",
+            "g/story.EPUB",
+            "h/story.Txt",
         ]
         .into_iter()
         .map(Into::into)
         .collect();
-        let (audio, ignored) = partition_audio(&paths);
+        let (audio, ignored) = partition_imports(&paths);
         assert_eq!(
             audio,
             [
                 "a/conte.MP3",
                 "b/chanson.m4a",
                 "e/Berceuse.FlAc",
-                "f/Book.M4B"
+                "f/Book.M4B",
+                "g/story.EPUB",
+                "h/story.Txt"
             ]
             .map(std::path::PathBuf::from)
             .to_vec()

@@ -34,7 +34,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                     .hover(theme::c(theme::CREAM))
                     .active(theme::c(theme::SAND)),
             )
-            .accessibility_label(tr!("Ajouter un fichier audio depuis mon ordinateur"))
+            .accessibility_label("Add audio or books from this computer")
             .bg(theme::c(theme::SAND))
             .rounded(ButtonRounded::Size(px(22.)))
             .border_2()
@@ -64,7 +64,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                                     .text_color(theme::c(theme::PEACH.icon)),
                             ),
                     )
-                    .child(theme::heading(tr!("Ajouter un fichier audio"), 17.))
+                    .child(theme::heading("Add audio, TXT or EPUB", 17.))
                     .child(
                         theme::meta(tr!("ou déposez des fichiers ou dossiers ici"))
                             .text_size(px(14.)),
@@ -88,6 +88,14 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
             "Files, podcasts, Internet Archive and AudioVault",
         ))
         .child(drop_zone)
+        .child(theme::meta(
+            "TXT and EPUB files are sent to the audiobook server configured in Settings.",
+        ))
+        .children(
+            view.audiobooks
+                .values()
+                .map(|status| theme::note(status.clone())),
+        )
         .child(
             div().flex().flex_wrap().gap(px(6.)).children(
                 [

@@ -318,3 +318,9 @@ tracks from that account’s Make Your Own cards, including tracks in mixed
 playlists. Select an online player and click **Play** beside a station.
 **Stop** stops playback on the selected device. **Edit card** opens the
 playlist editor. Use **Refresh** to pick up account or player changes.
+
+## Import TXT and EPUB books
+
+Connect the [audiobook job server](scripts/audiobooks/README.md) in Settings.
+The file picker and folder drops send TXT and EPUB inputs to that server for
+conversion. Finished M4Bs appear in the regular Spool library.
