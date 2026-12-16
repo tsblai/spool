@@ -41,7 +41,16 @@ pub struct AlbumMetadata {
     pub artist: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BookAssignment {
+    pub key: String,
+    pub name: String,
+    pub artist: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MediaItem {
+    /// A manual destination takes precedence over source-derived grouping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<BookAssignment>,
     /// None means this older import has yet to be scanned.
     #[serde(default)]
     pub album: Option<AlbumMetadata>,
@@ -75,6 +84,16 @@ pub struct MediaChapter {
 }
 impl MediaItem {
     pub fn library_group(&self) -> (&'static str, &str, &str, &'static str) {
+        if let Some(book) = &self.book {
+            let (kind, category) = match book.key.split(':').next() {
+                Some("podcast") => ("podcast", "Podcast"),
+                Some("archive") => ("archive", "Internet Archive"),
+                Some("vault") => ("vault", "AudioVault"),
+                Some("album") => ("album", "Album"),
+                _ => ("book", "Book"),
+            };
+            return (kind, &book.name, &book.artist, category);
+        }
         let Provenance::LocalFile { name: source } = &self.provenance;
         let (kind, name, artist, category) = if source.starts_with("archive-")
             && source.ends_with(".audio")
@@ -96,6 +115,9 @@ impl MediaItem {
         (kind, name, artist, category)
     }
     pub fn library_key(&self) -> String {
+        if let Some(book) = &self.book {
+            return book.key.clone();
+        }
         let (kind, name, artist, _) = self.library_group();
         let normalize = |s: &str| {
             s.split_whitespace()

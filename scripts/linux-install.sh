@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+/usr/bin/python3 -I -c "import mutagen" || { echo "Install python3-mutagen to edit Album tags." >&2; exit 1; }
 for tool in /usr/bin/ffmpeg /usr/bin/ffprobe; do
     test -x "$tool" || { echo "Missing $tool. Install ffmpeg." >&2; exit 1; }
 done

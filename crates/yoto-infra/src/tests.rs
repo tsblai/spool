@@ -1036,6 +1036,7 @@ pub(crate) fn catalogue_fixture(
             sample_rate: 44100,
             channels: 2,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: "fixture.mp3".into(),
@@ -1184,6 +1185,7 @@ async fn ten_thousand_catalogue_rows_page_across_bounded_ipc_and_aliases_share_o
                 sample_rate: 44100,
                 channels: 2,
             },
+            book: None,
             album: None,
             provenance: Provenance::LocalFile {
                 name: "fixture.mp3".into(),
@@ -1366,6 +1368,7 @@ fn migration_failure_keeps_v1_and_recoverable_encrypted_snapshot() {
             sample_rate: 44100,
             channels: 1,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: "original.mp3".into(),
@@ -1486,6 +1489,7 @@ fn media_and_imports_from_a_source_no_longer_offered_still_open() {
             sample_rate: 48000,
             channels: 2,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: "berceuse.mp3".into(),
@@ -2337,4 +2341,119 @@ fn missing_yoto_file_sizes() {
     let audio: crate::api::Ingested =
         serde_json::from_value(serde_json::to_value(response.transcode).unwrap()).unwrap();
     assert_eq!(audio.audio_info(456).unwrap().bytes, 456);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn manual_books_move_tag_and_preserve_recipes() -> Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("profile");
+    std::fs::create_dir_all(profile.join("assets")).unwrap();
+    std::fs::write(profile.join("assets/.plaintext"), "").unwrap();
+    let svc = Service::isolated(profile.clone(), tools(), [5; 32])?;
+    let mut ids = vec![];
+    for ext in ["mp3", "flac", "m4a", "opus"] {
+        let path = root.path().join(format!("input.{ext}"));
+        assert!(
+            std::process::Command::new(&svc.tools.ffmpeg)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-metadata",
+                    "album=Source",
+                    "-metadata",
+                    "album_artist=Reader"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (mut m, a, r, _) =
+            crate::sources::import(&svc.tools, &svc.store, &ImportSelection::LocalFile { path })?;
+        if ext == "mp3" {
+            m.author = "A show".into();
+            m.provenance = Provenance::LocalFile {
+                name: "podcast-example.audio".into(),
+            };
+        }
+        ids.push(m.id);
+        svc.db.put(Table::Asset, &a.id.to_string(), &a)?;
+        svc.db.put(Table::Media, &m.id.to_string(), &m)?;
+        svc.db.put(Table::Recipe, &r.id.to_string(), &r)?;
+    }
+    let create = |media| Command::AssignBook {
+        media,
+        key: None,
+        title: "Bedtime".into(),
+    };
+    assert!(
+        svc.execute(create(vec![ids[0], MediaId::new()]))
+            .await
+            .is_err()
+    );
+    assert!(svc.snapshot()?.media.iter().all(|m| m.book.is_none()));
+    svc.execute(create(ids[..2].to_vec())).await?;
+    let first = svc.snapshot()?;
+    let key = first
+        .media
+        .iter()
+        .find(|m| m.id == ids[0])
+        .unwrap()
+        .library_key();
+    assert_eq!(
+        first
+            .media
+            .iter()
+            .filter(|m| m.library_key() == key)
+            .count(),
+        2
+    );
+    assert!(svc.execute(create(ids[2..].to_vec())).await.is_err());
+    svc.execute(Command::AssignBook {
+        media: ids[2..].to_vec(),
+        key: Some(key.clone()),
+        title: String::new(),
+    })
+    .await?;
+    svc.execute(Command::RenameLibraryCard {
+        key: key.clone(),
+        title: "Night stories".into(),
+    })
+    .await?;
+    drop(svc);
+    let svc = Service::isolated(profile.clone(), tools(), [5; 32])?;
+    let snap = svc.snapshot()?;
+    assert_eq!(snap.media.len(), 4);
+    assert_eq!(
+        std::fs::read_dir(profile.join("assets/Books/Night stories"))
+            .unwrap()
+            .count(),
+        4
+    );
+    for m in &snap.media {
+        assert_eq!(m.library_key(), key);
+        assert_eq!(m.album.as_ref().unwrap().name, "Night stories");
+        let asset = svc.asset(m.original)?;
+        assert_eq!(asset.bytes, m.info.bytes);
+        assert_eq!(svc.recipe(m.recipes[0])?.original, m.original);
+        let lease = svc.store.materialize(&asset)?;
+        let (_, tags) = svc.tools.probe_import(lease.path())?;
+        assert_eq!(tags.album.name, "Night stories");
+        assert_eq!(tags.album.artist, "Reader");
+        assert_eq!(
+            svc.tools
+                .probe_import(&root.path().join(format!("input.{}", asset.extension)))?
+                .1
+                .album
+                .name,
+            "Source"
+        );
+    }
+    svc.db.verify()?;
+    Ok(())
 }

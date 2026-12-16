@@ -40,22 +40,57 @@ impl Database {
             .collect::<rusqlite::Result<_>>()
             .map_err(storage)
     }
+    #[cfg(test)]
     pub(crate) fn rename_card(&self, key: &str, title: &str) -> Result<()> {
-        let title = title.trim();
-        if title.is_empty() {
-            self.lock()?
-                .execute("DELETE FROM library_names WHERE id=?1", [key])
-                .map_err(storage)?;
-        } else {
-            Rules::title(title)?;
-            self.lock()?.execute("INSERT INTO library_names VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET title=excluded.title",params![key,title]).map_err(storage)?;
+        self.commit_book(&[], Some((key, title)))
+    }
+    pub(crate) fn commit_book(
+        &self,
+        edits: &[(MediaItem, Asset)],
+        rename: Option<(&str, &str)>,
+    ) -> Result<()> {
+        let mut db = self.lock()?;
+        let tx = db.transaction().map_err(storage)?;
+        if let Some((key, title)) = rename {
+            if title.is_empty() {
+                tx.execute("DELETE FROM library_names WHERE id=?1", [key])
+                    .map_err(storage)?;
+            } else {
+                Rules::title(title)?;
+                tx.execute("INSERT INTO library_names VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET title=excluded.title",params![key,title]).map_err(storage)?;
+            }
         }
-        self.changed_tables(&[Table::Media]);
+        for (m, a) in edits {
+            let id = m.id.to_string();
+            let new = a.id.to_string();
+            tx.execute(
+                "INSERT INTO assets(id,payload) VALUES(?1,?2)",
+                params![
+                    new,
+                    serde_json::to_string(&Envelope {
+                        version: 1,
+                        value: a
+                    })
+                    .map_err(storage)?
+                ],
+            )
+            .map_err(storage)?;
+            let count=tx.execute("UPDATE media_items SET payload=json_set(payload,'$.value.album',json(?2),'$.value.book',json(?3),'$.value.original',?4,'$.value.info.bytes',?5) WHERE id=?1 AND json_extract(payload,'$.value.original')=?6",
+                params![id,serde_json::to_string(&m.album).map_err(storage)?,serde_json::to_string(&m.book).map_err(storage)?,new,i64::try_from(a.bytes).map_err(storage)?,m.original.to_string()]).map_err(storage)?;
+            if count != 1 {
+                return Err(Failure::Validation(
+                    "The selection changed. Please try again.".into(),
+                ));
+            }
+            tx.execute("UPDATE recipes SET payload=json_set(payload,'$.value.original',?2) WHERE id IN (SELECT recipe FROM recipe_assets WHERE media=?1)",params![id,new]).map_err(storage)?;
+        }
+        tx.commit().map_err(storage)?;
+        self.changed_tables(&[Table::Media, Table::Asset, Table::Recipe]);
         Ok(())
     }
     pub(crate) fn set_album(&self, id: MediaId, album: &AlbumMetadata) -> Result<()> {
         let json = serde_json::to_string(album).map_err(storage)?;
-        self.lock()?.execute("UPDATE media_items SET payload=json_set(payload,'$.value.album',json(?2)) WHERE id=?1",params![id.to_string(),json]).map_err(storage)?;
+        self.lock()?.execute("UPDATE media_items SET payload=json_set(payload,'$.value.album',json(?2)) WHERE id=?1 AND json_extract(payload,'$.value.album') IS NULL",params![id.to_string(),json]).map_err(storage)?;
         self.changed_tables(&[Table::Media]);
         Ok(())
     }
@@ -923,6 +958,9 @@ impl Database {
         if let Some(result) = current.result {
             return Ok(result);
         }
+        // A concurrent tag edit may have replaced the original while encoding.
+        let mut recipe = recipe.clone();
+        recipe.original = current.original;
         for (table, id, value) in [
             (
                 Table::Asset,
@@ -932,7 +970,7 @@ impl Database {
             (
                 Table::Recipe,
                 recipe.id.to_string(),
-                serde_json::to_value(recipe).map_err(storage)?,
+                serde_json::to_value(&recipe).map_err(storage)?,
             ),
         ] {
             tx.execute(&format!("INSERT INTO {}(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",table.name()),params![id,serde_json::to_string(&Envelope{version:1,value}).map_err(storage)?]).map_err(storage)?;

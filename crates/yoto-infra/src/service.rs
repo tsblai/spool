@@ -1,5 +1,7 @@
 #[path = "book_sync.rs"]
 mod book_sync;
+#[path = "books.rs"]
+mod books;
 use crate::{
     api::{Group, Icon, RemoteCard, YotoGateway},
     assets::{AssetStore, Lease},
@@ -93,6 +95,11 @@ pub enum Command {
         source: PathBuf,
         destination: PathBuf,
         recovery_key: String,
+    },
+    AssignBook {
+        media: Vec<MediaId>,
+        key: Option<String>,
+        title: String,
     },
     RenameLibraryCard {
         key: String,
@@ -990,6 +997,7 @@ impl Service {
             | Command::SaveCopy(_)
             | Command::DeletePlaylist(_)
             | Command::AddMedia { .. }
+            | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
@@ -1805,6 +1813,7 @@ impl Service {
             | Command::DismissJobs(_)
             | Command::Backup { .. }
             | Command::Restore { .. }
+            | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaIcon { .. }
@@ -1892,6 +1901,7 @@ impl Service {
             | Command::JobsPage { .. }
             | Command::DismissJobs(_)
             | Command::Restore { .. }
+            | Command::AssignBook { .. }
             | Command::RenameLibraryCard { .. }
             | Command::UpdateMedia { .. }
             | Command::SetMediaChapters { .. }
@@ -2052,7 +2062,11 @@ impl Service {
                 Ok(Reply::Data(serde_json::json!({"reclaimed_assets":count})))
             }
             Command::RenameLibraryCard { key, title } => {
-                self.db.rename_card(&key, &title)?;
+                self.edit_book(None, Some(key), title)?;
+                Ok(Reply::Updated)
+            }
+            Command::AssignBook { media, key, title } => {
+                self.edit_book(Some(media), key, title)?;
                 Ok(Reply::Updated)
             }
             Command::UpdateMedia { media, metadata } => {

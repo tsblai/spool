@@ -313,6 +313,7 @@ fn a_long_media_becomes_one_chapter_of_ordered_parts() {
             sample_rate: 44_100,
             channels: 2,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: "histoire.mp3".into(),
@@ -396,6 +397,7 @@ fn a_media_icon_goes_to_its_chapter_and_every_track() {
             sample_rate: 44_100,
             channels: 2,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: "histoire.mp3".into(),
@@ -589,6 +591,7 @@ fn media_fixture(title: &str, seconds: f64, icon: Option<AssetId>) -> MediaItem 
             sample_rate: 44_100,
             channels: 2,
         },
+        book: None,
         album: None,
         provenance: Provenance::LocalFile {
             name: format!("{title}.mp3"),

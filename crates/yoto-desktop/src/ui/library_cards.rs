@@ -299,5 +299,129 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             }
         }
     }
+    if !view.selected_media_set.is_empty() || view.selected_media.is_some() {
+        row = row.child(book_actions(view, cx));
+    }
     row.into_any_element()
+}
+
+fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
+    use gpui_kit::component::{
+        WindowExt,
+        menu::{DropdownMenu, PopupMenuItem},
+    };
+    let batch: Vec<_> = if view.selected_media_set.is_empty() {
+        view.selected_media.into_iter().collect()
+    } else {
+        view.selected_media_set.iter().copied().collect()
+    };
+    let existing = batch.clone();
+    let mut books = BTreeMap::new();
+    for row in view.search_index.iter() {
+        let c = &row.card;
+        if c.key.starts_with("other:") && !view.snapshot.library_names.contains_key(&c.key) {
+            continue;
+        }
+        let text = if c.subtitle.is_empty() {
+            c.title.clone()
+        } else {
+            format!("{} · {}", c.title, c.subtitle)
+        };
+        books.insert((text.to_lowercase(), c.key.clone()), text);
+    }
+    let owner = cx.entity().downgrade();
+    let add = theme::pill(
+        Button::new("assign-book").label(label("Add to a book", "Ajouter à un livre")),
+        Look::Outline,
+        Height::Small,
+        books.is_empty(),
+        cx,
+    )
+    .dropdown_menu(move |mut menu, _, _| {
+        for ((_, key), text) in &books {
+            let owner = owner.clone();
+            let media = existing.clone();
+            let key = key.clone();
+            menu = menu.item(PopupMenuItem::new(text.clone()).on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |v, cx| {
+                    v.send(
+                        Command::AssignBook {
+                            media: media.clone(),
+                            key: Some(key.clone()),
+                            title: String::new(),
+                        },
+                        cx,
+                    )
+                });
+            }));
+        }
+        menu
+    });
+    let create = theme::pill(
+        Button::new("create-book")
+            .label(label("Create new book", "Créer un livre"))
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let field = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(label("Book title", "Titre du livre"))
+                });
+                let owner = cx.entity().downgrade();
+                let media = batch.clone();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let input = field.clone();
+                    let owner = owner.clone();
+                    let ids = media.clone();
+                    let save = theme::pill(
+                        Button::new("save-new-book")
+                            .label(label("Create new book", "Créer un livre"))
+                            .on_click(move |_, window, cx| {
+                                let title = input.read(cx).value().trim().to_owned();
+                                if let Err(error) = Rules::title(&title) {
+                                    let _ = owner.update(cx, |v, cx| v.report_error(error, cx));
+                                    window.close_dialog(cx);
+                                    return;
+                                }
+                                let _ = owner.update(cx, |v, cx| {
+                                    v.send(
+                                        Command::AssignBook {
+                                            media: ids.clone(),
+                                            key: None,
+                                            title,
+                                        },
+                                        cx,
+                                    )
+                                });
+                                window.close_dialog(cx);
+                            }),
+                        Look::Primary,
+                        Height::Medium,
+                        false,
+                        cx,
+                    );
+                    dialog
+                        .title(label("Create new book", "Créer un livre"))
+                        .w(px(440.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.))
+                                .child(theme::note(if media.len() == 1 {
+                                    "Move one file and update its Album tag.".to_owned()
+                                } else {
+                                    format!(
+                                        "Move {} files and update their Album tags.",
+                                        media.len()
+                                    )
+                                }))
+                                .child(theme::field(Input::new(&field)))
+                                .child(save),
+                        )
+                });
+            })),
+        Look::Primary,
+        Height::Small,
+        false,
+        cx,
+    );
+    div().flex().gap(px(8.)).child(add).child(create)
 }

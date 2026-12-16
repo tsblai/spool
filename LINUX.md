@@ -10,7 +10,7 @@ and an unlocked Secret Service provider such as GNOME Keyring. Install rustup
 and the build dependencies. Cargo uses the version in rust-toolchain.toml.
 
 ```sh
-sudo apt install build-essential cmake clang pkg-config perl python3 git ffmpeg libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
+sudo apt install build-essential cmake clang pkg-config perl python3 python3-mutagen git ffmpeg libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
 git clone -b linux https://github.com/tsblai/spool.git
 cd spool
 git remote add upstream https://github.com/damione1/spool.git
@@ -30,11 +30,17 @@ manifest and integrity checks.
 
 ## Library cards
 
-The Library opens in **Books**. Open a card to browse its tracks, then use
-**Rename** and **Save** to give it a local name. **Restore name** returns to
-the original. Names apply to future matching imports and leave playlists,
-individual titles and audio files unchanged. Search finds both names.
-**Files** shows the full track list.
+In **Library → Files**, tick one or more files and choose **Add to a book**
+or **Create new book** above the list. The move replaces each file’s previous
+membership, including automatic podcast or album grouping. New books appear
+under `assets/Books/` when library encryption is off.
+
+Spool writes the book title to the Album tag of each managed recording using
+Mutagen. **Rename** and **Restore name** also update current members. Source
+files outside Spool, artist tags, chapter marks and playlists are unchanged.
+The managed recordings are staged before the catalogue switches to the new
+versions. Allow space for the selection. An unsupported tag format cancels
+the whole batch. Existing Yoto playlists require a separate sync.
 
 Podcast imports group by show name. Local files group by album and album
 artist when present. Shows with identical names share a card, as do albums

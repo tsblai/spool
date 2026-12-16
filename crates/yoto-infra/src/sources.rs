@@ -50,6 +50,7 @@ pub fn import(
         tags: vec![],
         original: original.id,
         info,
+        book: None,
         album: Some(tags.album),
         provenance: Provenance::LocalFile {
             name: path

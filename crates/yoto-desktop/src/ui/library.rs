@@ -576,6 +576,7 @@ mod tests {
                 sample_rate: 44100,
                 channels: 2,
             },
+            book: None,
             album: None,
             provenance: Provenance::LocalFile {
                 name: "audio.mp3".into(),

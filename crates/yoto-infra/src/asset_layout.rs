@@ -100,6 +100,11 @@ fn save(root: &Path, paths: &Paths, moving: &Paths) -> Result<()> {
     tmp.persist(root.join(INDEX)).map_err(storage)?;
     sync_dir(root)
 }
+fn prune_empty(root: &Path, mut dir: &Path) {
+    while dir != root && dir.starts_with(root) && fs::remove_dir(dir).is_ok() {
+        dir = dir.parent().unwrap();
+    }
+}
 fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)
@@ -187,6 +192,7 @@ impl AssetStore {
                 .unwrap_or(name);
             let mut folder = PathBuf::from(match kind {
                 "album" => "Albums",
+                "book" => "Books",
                 "podcast" => "Podcasts",
                 "vault" => "AudioVault",
                 "archive" => "Internet Archive",
@@ -293,10 +299,7 @@ impl AssetStore {
         }
         save(&root, &paths, &Paths::new())?;
         for dir in dirs.iter().rev() {
-            let mut cur = dir.as_path();
-            while cur != root && fs::remove_dir(cur).is_ok() {
-                cur = cur.parent().unwrap();
-            }
+            prune_empty(&root, dir);
         }
         Ok(())
     }
@@ -332,7 +335,9 @@ impl AssetStore {
     pub(super) fn remove_indexed(&self, id: AssetId) -> Result<()> {
         let mut paths = self.paths.lock().map_err(storage)?;
         let root = self.root.join("assets");
-        fs::remove_file(resolve(&root, &paths, id)?).map_err(storage)?;
+        let path = resolve(&root, &paths, id)?;
+        fs::remove_file(&path).map_err(storage)?;
+        prune_empty(&root, path.parent().unwrap());
         if paths.remove(&id).is_some() {
             save(&root, &paths, &Paths::new())?;
         }
@@ -373,6 +378,7 @@ mod tests {
                 title: "Test: Episode".into(),
                 author: "My Show".into(),
                 tags: vec![],
+                book: None,
                 album: None,
                 original: asset.id,
                 info: AudioInfo {

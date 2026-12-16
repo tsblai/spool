@@ -215,6 +215,7 @@ mod tests {
             title: "First".into(),
             author: "Show".into(),
             tags: vec![],
+            book: None,
             album: None,
             original: original.id,
             info: AudioInfo {

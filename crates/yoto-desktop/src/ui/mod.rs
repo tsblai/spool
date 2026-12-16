@@ -425,6 +425,10 @@ impl AppView {
         cx.notify();
     }
     pub fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        let assigned = match &command {
+            Command::AssignBook { media, .. } => Some(media.clone()),
+            _ => None,
+        };
         let refreshing_icons = matches!(&command, Command::RefreshIcons(_));
         let creating_playlist = matches!(
             &command,
@@ -586,6 +590,9 @@ impl AppView {
                                 return;
                             }
                         };
+                        if let Some(ids)=&assigned {
+                            for id in ids { view.selected_media_set.remove(id); }
+                        }
                         match reply {
                             Reply::AppUpdate(_)
                             | Reply::Updated
@@ -1531,6 +1538,7 @@ fn element_id(label: &str, id: impl std::fmt::Display) -> ElementId {
 /// background lookups (waveform, preview) must not claim anything was saved.
 fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
     Some(match command {
+        Command::AssignBook { .. } => ("Updating Album tags…", "Files moved to book"),
         Command::Connect => (
             tr!("Connexion en cours dans votre navigateur…"),
             tr!("Compte connecté. Chargement de vos playlists…"),

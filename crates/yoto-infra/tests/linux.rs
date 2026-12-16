@@ -133,3 +133,51 @@ title=Summit
         .unwrap();
     assert!((encoded.duration.seconds() - 1.5).abs() < 0.1);
 }
+
+#[test]
+fn album_edits_preserve_chapter_order_and_decoded_audio() {
+    use std::process::Command;
+    let root = tempfile::tempdir().unwrap();
+    let meta = root.path().join("chapters");
+    std::fs::write(&meta,";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Long introduction\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=End\n").unwrap();
+    for ext in ["mp3", "m4b"] {
+        let path = root.path().join(format!("test.{ext}"));
+        assert!(
+            Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=2", "-i"])
+                .arg(&meta)
+                .args(["-map_chapters", "1"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let measure = || {
+            let chapters = Command::new("ffprobe")
+                .args(["-v", "error", "-show_chapters"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            let audio = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-map", "0:a", "-f", "hash", "-"])
+                .output()
+                .unwrap();
+            assert!(chapters.status.success() && audio.status.success());
+            assert!(String::from_utf8_lossy(&chapters.stdout).contains("Long introduction"));
+            (chapters.stdout, audio.stdout)
+        };
+        let before = measure();
+        assert!(
+            Command::new("/usr/bin/python3")
+                .args(["-I", "-c", include_str!("../src/album.py")])
+                .arg(&path)
+                .env("SPOOL_ALBUM", "Café Music")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(before, measure());
+    }
+}
