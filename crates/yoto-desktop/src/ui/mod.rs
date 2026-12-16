@@ -86,6 +86,7 @@ pub struct AppView {
     pub search: Entity<InputState>,
     pub new_title: Entity<InputState>,
     pub status: String,
+    loading_players: Option<AccountId>,
     connecting: bool,
     pub creating_playlist: bool,
     pub error: Option<Failure>,
@@ -106,6 +107,7 @@ impl AppView {
         if self.route == Route::Playlists && route != Route::Playlists {
             self.flush_playlists(cx);
         }
+        let entering_players = self.route != route && route == Route::Players;
         let entering_playlists = self.route != Route::Playlists && route == Route::Playlists;
         if route == Route::Account && self.route != route && crate::podcast::minuspod::configured()
         {
@@ -118,6 +120,9 @@ impl AppView {
         self.route = route;
         self.error = None;
         self.status = tr!("Prêt.").into();
+        if entering_players {
+            self.refresh_players(cx);
+        }
         if entering_playlists {
             self.refresh_playlists(cx);
         }
@@ -256,6 +261,7 @@ impl AppView {
             search,
             new_title,
             status: tr!("Votre collection personnelle, même hors ligne.").into(),
+            loading_players: None,
             connecting: false,
             creating_playlist: false,
             error: None,
@@ -367,6 +373,9 @@ impl AppView {
         self.filter_library(cx);
         if account_changed {
             self.refresh_playlists(cx);
+            if self.route == Route::Players {
+                self.refresh_players(cx);
+            }
         }
         cx.notify();
     }
@@ -472,6 +481,10 @@ impl AppView {
     pub fn send(&mut self, command: Command, cx: &mut Context<Self>) {
         let assigned = match &command {
             Command::AssignBook { media, .. } => Some(media.clone()),
+            _ => None,
+        };
+        let refreshing_devices = match &command {
+            Command::RefreshDevices(id) => Some(id.clone()),
             _ => None,
         };
         let refreshing_icons = matches!(&command, Command::RefreshIcons(_));
@@ -589,6 +602,9 @@ impl AppView {
                 {
                     view.radio.saving.remove(url);
                 }
+                if refreshing_devices.is_some() && view.loading_players == refreshing_devices {
+                    view.loading_players = None;
+                }
                 if creating_playlist {
                     view.creating_playlist = false;
                 }
@@ -610,7 +626,9 @@ impl AppView {
                         {
                             view.adopt(prepared, cx);
                         }
-                        if refreshing_icons && matches!(reply, Err(Failure::Cancelled)) {
+                        if (refreshing_icons || refreshing_devices.is_some())
+                            && matches!(reply, Err(Failure::Cancelled))
+                        {
                             // Another refresh owns the catalogue now. Preserve its status
                             // and do not present an expected cancellation as a failed edit.
                             cx.notify();
@@ -1700,6 +1718,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         ),
         Command::Disconnect(_) => (tr!("Déconnexion du compte…"), tr!("Compte déconnecté.")),
         Command::SelectAccount(_) => (tr!("Changement de compte…"), tr!("Compte sélectionné.")),
+        Command::RefreshDevices(_) => return None,
         Command::Sync(_) | Command::RefreshPlaylists(_) | Command::RefreshIcons(_) => (
             tr!("Chargement depuis votre compte…"),
             tr!("Données actualisées."),

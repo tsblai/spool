@@ -169,6 +169,7 @@ pub enum Command {
     SelectAccount(AccountId),
     Sync(AccountId),
     RefreshPlaylists(AccountId),
+    RefreshDevices(AccountId),
     RefreshIcons(AccountId),
     RadioTracks {
         account: AccountId,
@@ -557,6 +558,7 @@ pub(crate) struct RemoteSnapshot {
     pub(crate) icons: Vec<Icon>,
     pub(crate) sync: BTreeMap<RemoteCollection, RemoteSyncState>,
     sync_generation: u64,
+    devices_generation: u64,
     icons_generation: u64,
 }
 enum CollectionResult {
@@ -615,6 +617,57 @@ struct PreviewDecode {
     cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Service {
+    async fn fetch_devices(&self, account: &AccountId) -> Result<Vec<Device>> {
+        let token = self.auth.access(account, Scope::FamilyDevicesView).await?;
+        self.api.devices(&token).await
+    }
+    async fn fetch_icons(&self, account: &AccountId) -> Result<Vec<Icon>> {
+        let token = self.auth.access(account, Scope::UserIconsManage).await?;
+        self.api.icons(&token).await
+    }
+    // Independent requests can overlap playlist loads. A later full sync takes precedence.
+    async fn refresh_collection(
+        &self,
+        account: &AccountId,
+        collection: RemoteCollection,
+        counter: fn(&mut RemoteSnapshot) -> &mut u64,
+        request: impl std::future::Future<Output = Result<CollectionResult>>,
+    ) -> Result<Reply> {
+        let (epoch, generation) = {
+            let mut cache = self.remote.lock().map_err(storage)?;
+            let current = cache.by_account.entry(account.clone()).or_default();
+            let value = counter(current);
+            *value = value.wrapping_add(1);
+            let generation = *value;
+            current.sync.insert(collection, RemoteSyncState::Syncing);
+            cache.generation = cache.generation.wrapping_add(1);
+            (cache.epoch, generation)
+        };
+        let result = request.await;
+        let mut cache = self.remote.lock().map_err(storage)?;
+        let stale = cache.epoch != epoch;
+        let current = cache
+            .by_account
+            .get_mut(account)
+            .ok_or(Failure::Cancelled)?;
+        if *counter(current) != generation {
+            return Err(Failure::Cancelled);
+        }
+        let mut failure = None;
+        apply_collection(
+            current,
+            collection,
+            if stale {
+                Err(Failure::Cancelled)
+            } else {
+                result
+            },
+            &mut failure,
+        );
+        cache.generation = cache.generation.wrapping_add(1);
+        failure.map_or(Ok(Reply::Updated), Err)
+    }
+
     pub fn open(profile: PathBuf, tools: Tools) -> Result<Arc<Self>> {
         let profile = crate::canonical_profile(&profile)?;
         let lock = std::fs::OpenOptions::new()
@@ -997,6 +1050,7 @@ impl Service {
             Command::SelectAccount(a)
             | Command::Sync(a)
             | Command::RefreshPlaylists(a)
+            | Command::RefreshDevices(a)
             | Command::RefreshIcons(a)
             | Command::FamilyImages(a) => Some(a.clone()),
             Command::StoreIconCover { account, .. }
@@ -1269,7 +1323,7 @@ impl Service {
                 Ok(Reply::Updated)
             }
             Command::Sync(account) => {
-                let (epoch, generation, icons_generation) = {
+                let (epoch, generation, devices_generation, icons_generation) = {
                     let mut cache = self.remote.lock().map_err(storage)?;
                     let current = cache.by_account.entry(account.clone()).or_default();
                     for collection in RemoteCollection::ALL {
@@ -1280,7 +1334,13 @@ impl Service {
                     let current = cache.by_account.entry(account.clone()).or_default();
                     current.sync_generation = current.sync_generation.wrapping_add(1);
                     current.icons_generation = current.icons_generation.wrapping_add(1);
-                    (epoch, current.sync_generation, current.icons_generation)
+                    current.devices_generation = current.devices_generation.wrapping_add(1);
+                    (
+                        epoch,
+                        current.sync_generation,
+                        current.devices_generation,
+                        current.icons_generation,
+                    )
                 };
                 // Independent collections must not discard successful MYO results when
                 // another endpoint is unavailable or the account lacks its permission.
@@ -1289,18 +1349,12 @@ impl Service {
                         let token = self.auth.access(&account, Scope::UserContentView).await?;
                         self.api.library(&token).await
                     },
-                    async {
-                        let token = self.auth.access(&account, Scope::FamilyDevicesView).await?;
-                        self.api.devices(&token).await
-                    },
+                    self.fetch_devices(&account),
                     async {
                         let token = self.auth.access(&account, Scope::FamilyLibraryView).await?;
                         self.api.groups(&token).await
                     },
-                    async {
-                        let token = self.auth.access(&account, Scope::UserIconsManage).await?;
-                        self.api.icons(&token).await
-                    },
+                    self.fetch_icons(&account),
                 );
                 let cards_loaded = cards.is_ok();
                 let (failure, cards) = {
@@ -1340,12 +1394,14 @@ impl Service {
                         cards.map(CollectionResult::Cards),
                         &mut failure,
                     );
-                    apply_collection(
-                        current,
-                        RemoteCollection::Devices,
-                        devices.map(CollectionResult::Devices),
-                        &mut failure,
-                    );
+                    if current.devices_generation == devices_generation {
+                        apply_collection(
+                            current,
+                            RemoteCollection::Devices,
+                            devices.map(CollectionResult::Devices),
+                            &mut failure,
+                        );
+                    }
                     apply_collection(
                         current,
                         RemoteCollection::Groups,
@@ -1379,7 +1435,33 @@ impl Service {
                 }
             }
             Command::RefreshPlaylists(account) => self.refresh_cloud_playlists(&account).await,
-            Command::RefreshIcons(account) => self.refresh_icons(&account).await,
+            Command::RefreshDevices(account) => {
+                self.refresh_collection(
+                    &account,
+                    RemoteCollection::Devices,
+                    |c| &mut c.devices_generation,
+                    async {
+                        self.fetch_devices(&account)
+                            .await
+                            .map(CollectionResult::Devices)
+                    },
+                )
+                .await
+            }
+            Command::RefreshIcons(account) => {
+                self.refresh_collection(
+                    &account,
+                    RemoteCollection::Icons,
+                    |c| &mut c.icons_generation,
+                    async {
+                        self.fetch_icons(&account)
+                            .await
+                            .map(CollectionResult::Icons)
+                    },
+                )
+                .await
+            }
+
             Command::StoreIconCover {
                 account,
                 media,
@@ -1988,6 +2070,7 @@ impl Service {
             | Command::SelectAccount(_)
             | Command::Sync(_)
             | Command::RefreshPlaylists(_)
+            | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
             | Command::RadioTracks { .. }
@@ -2551,6 +2634,7 @@ impl Service {
             | Command::SaveShortcuts { .. }
             | Command::Sync(_)
             | Command::RefreshPlaylists(_)
+            | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
             | Command::RadioTracks { .. }

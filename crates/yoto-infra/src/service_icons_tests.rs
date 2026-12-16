@@ -506,3 +506,48 @@ async fn catalogue_cover_rejects_non_https_urls_outside_local_fixture() {
         ));
     }
 }
+
+#[tokio::test]
+async fn device_refresh_needs_only_device_access_and_keeps_cached_players_on_failure() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let (mut service, account) = fixture(root.path().join("profile"), server.uri());
+    Arc::get_mut(&mut service).unwrap().auth = TokenBroker::test_broker(
+        server.uri(),
+        &account,
+        &crate::auth::Grant {
+            access: "players-only-token".into(),
+            refresh: None,
+            scopes: vec![Scope::FamilyDevicesView],
+            unknown_scopes: vec![],
+            expires: now() + 3600,
+        },
+    );
+    service
+        .execute(Command::SelectAccount(account.clone()))
+        .await
+        .unwrap();
+    Mock::given(method("GET")).and(path("/device-v2/devices/mine")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"devices":[{"deviceId":"player","name":"Player","online":true,"deviceType":"v2"}]}))).expect(1).mount(&server).await;
+    service
+        .execute(Command::RefreshDevices(account.clone()))
+        .await
+        .unwrap();
+    let snap = service.snapshot().unwrap();
+    assert_eq!(snap.devices.len(), 1);
+    assert!(snap.devices[0].online);
+    assert_eq!(snap.remote_sync.len(), 1);
+    server.verify().await;
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/device-v2/devices/mine"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    assert!(
+        service
+            .execute(Command::RefreshDevices(account))
+            .await
+            .is_err()
+    );
+    assert_eq!(service.snapshot().unwrap().devices.len(), 1);
+}

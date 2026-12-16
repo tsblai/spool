@@ -3,6 +3,22 @@ use gpui_kit::component::button::{ButtonCustomVariant, ButtonRounded};
 use theme::{Height, Look};
 
 impl AppView {
+    fn players_loading(&self, account: &AccountId) -> bool {
+        self.loading_players.as_ref() == Some(account)
+            || matches!(
+                self.snapshot.remote_sync.get(&RemoteCollection::Devices),
+                Some(RemoteSyncState::Syncing)
+            )
+    }
+    pub(super) fn refresh_players(&mut self, cx: &mut Context<Self>) {
+        if let Some(account) = self.snapshot.active_account.clone()
+            && !self.players_loading(&account)
+        {
+            self.loading_players = Some(account.clone());
+            self.send(Command::RefreshDevices(account), cx);
+        }
+    }
+
     fn select_device(
         &mut self,
         account: AccountId,
@@ -153,7 +169,8 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
             )
             .into_any_element();
     };
-    let syncing = remote_syncing(&view.snapshot);
+    let loading = view.players_loading(&account);
+    let syncing = loading || remote_syncing(&view.snapshot);
     let sync_account = account.clone();
     let sync = theme::pill(
         Button::new("sync-yoto")
@@ -273,7 +290,14 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
         players = players.child(card);
     }
     body = body.child(players);
-    if view.snapshot.devices.is_empty() {
+    if view.snapshot.devices.is_empty() && loading {
+        body = body.child(theme::note(tr!("Actualisation…")));
+    } else if view.snapshot.devices.is_empty()
+        && !matches!(
+            view.snapshot.remote_sync.get(&RemoteCollection::Devices),
+            Some(RemoteSyncState::Failed { .. })
+        )
+    {
         body = body.child(theme::note(
             tr!("Aucun lecteur trouvé. Actualisez, puis vérifiez que votre lecteur est allumé et connecté au Wi-Fi."),
         ));
