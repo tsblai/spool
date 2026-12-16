@@ -1505,7 +1505,73 @@ pub struct RadioTrack {
     pub url: String,
 }
 
+/// Applies to both library summaries and full cards. Yoto also calls RSS enclosures streams.
+pub fn podcast_card(document: &Value) -> bool {
+    document
+        .pointer("/metadata/category")
+        .and_then(Value::as_str)
+        .is_some_and(|category| category.eq_ignore_ascii_case("podcast"))
+        || ["/metadata/feedUrl", "/content/editSettings/podcastType"]
+            .iter()
+            .any(|path| {
+                document
+                    .pointer(path)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.trim().is_empty())
+            })
+}
+
+impl YotoGateway {
+    // Live radio cards can omit track duration and chapter title. The editing model
+    // requires both, so read only the fields needed for station playback here.
+    pub async fn stations(&self, token: &str, id: &CardId) -> Result<Vec<RadioTrack>> {
+        let mut response = self
+            .http
+            .get(format!(
+                "{}/content/{}",
+                self.host,
+                apis::urlencode(id.as_str())
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| Failure::Connection)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(classify(apis::Error::<()>::ResponseError(
+                apis::ResponseContent {
+                    status,
+                    content: String::new(),
+                    entity: None,
+                    retry_after: response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|h| h.to_str().ok())
+                        .map(str::to_owned),
+                },
+            )));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Connection)? {
+            if bytes.len() + chunk.len() > 8_000_000 {
+                return Err(Failure::Compatibility("Oversized radio card".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let doc: Value =
+            serde_json::from_slice(&bytes).map_err(|e| Failure::Compatibility(e.to_string()))?;
+        let card = doc
+            .get("card")
+            .filter(|c| c.is_object())
+            .ok_or_else(|| Failure::Compatibility("Missing radio card".into()))?;
+        Ok(radio_tracks(card))
+    }
+}
+
 pub fn radio_tracks(document: &Value) -> Vec<RadioTrack> {
+    if podcast_card(document) {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     for chapter in document
         .pointer("/content/chapters")
@@ -1514,7 +1580,13 @@ pub fn radio_tracks(document: &Value) -> Vec<RadioTrack> {
         .flatten()
     {
         for track in chapter["tracks"].as_array().into_iter().flatten() {
-            if track["type"] != "stream" {
+            if track["type"] != "stream"
+                || track["duration"]
+                    .as_f64()
+                    .is_some_and(|seconds| seconds > 0.)
+                || track["fileSize"].as_u64().is_some_and(|bytes| bytes > 0)
+                || !chapter["availableFrom"].is_null()
+            {
                 continue;
             }
             let (Some(c), Some(t), Some(url)) = (
@@ -1541,6 +1613,41 @@ pub fn radio_tracks(document: &Value) -> Vec<RadioTrack> {
 #[cfg(test)]
 mod radio_tests {
     use super::*;
+    #[test]
+    fn podcasts_and_finite_streams_are_not_stations() {
+        let mut doc = json!({"metadata":{"category":"podcast"},"content":{"chapters":[{"key":"c","tracks":[
+            {"key":"t","type":"stream","trackUrl":"https://example.org/live","duration":0}
+        ]}]}});
+        assert!(radio_tracks(&doc).is_empty());
+        doc["metadata"] = json!({"feedUrl":"https://example.org/feed.xml"});
+        assert!(radio_tracks(&doc).is_empty());
+        doc["metadata"] = json!({});
+        doc["content"]["editSettings"] = json!({"podcastType":"managed"});
+        assert!(radio_tracks(&doc).is_empty());
+        doc["content"]["editSettings"] = json!({});
+        assert_eq!(radio_tracks(&doc).len(), 1);
+        doc["content"]["chapters"][0]["tracks"][0]["duration"] = json!(864);
+        assert!(radio_tracks(&doc).is_empty());
+    }
+
+    #[tokio::test]
+    async fn radio_accepts_live_tracks_without_durations() -> Result<()> {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::*};
+        let server = MockServer::start().await;
+        let mut api = YotoGateway::new()?;
+        api.host = server.uri();
+        Mock::given(method("GET")).and(path("/content/stations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"card":{
+                "metadata":{"category":"radio"},"content":{"chapters":[{"key":"R5QS1Mto0","duration":0,"tracks":[
+                    {"key":"BwJKdlUbUm","format":"mp3","title":"BBC Radio 2","type":"stream","trackUrl":"http://stream.live.vc.bbcmedia.co.uk/bbc_radio_two"}
+                ]}]}
+            }}))).mount(&server).await;
+        let tracks = api.stations("token", &CardId::new("stations")?).await?;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "BBC Radio 2");
+        Ok(())
+    }
+
     #[test]
     fn station_wire_roundtrip() -> Result<()> {
         for format in [AudioFormat::Mp3, AudioFormat::Aac] {

@@ -690,6 +690,7 @@ async fn radio_station_create_and_lookup() -> Result<()> {
     assert!(matches!(state, JobState::Completed { .. }), "{state:?}");
     let snapshot = service.snapshot()?;
     let binding = &snapshot.bindings[0];
+    assert_eq!(binding.document["metadata"]["category"], "radio");
     let data = service
         .execute(Command::RadioTracks {
             account,

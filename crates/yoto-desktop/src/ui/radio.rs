@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::component::input::InputEvent;
 use std::collections::BTreeSet;
 use theme::{Height, Look};
-use yoto_infra::api::{RadioTrack, radio_tracks};
+use yoto_infra::api::{RadioTrack, podcast_card, radio_tracks};
 mod browser;
 
 pub(super) struct Panel {
@@ -79,10 +79,11 @@ async fn discover(
     for chunk in snapshot.remote.chunks(3) {
         let mut requests = tokio::task::JoinSet::new();
         for remote in chunk {
-            if snapshot
-                .bindings
-                .iter()
-                .any(|b| b.account == account && b.card == remote.card)
+            if podcast_card(&remote.document)
+                || snapshot
+                    .bindings
+                    .iter()
+                    .any(|b| b.account == account && b.card == remote.card)
             {
                 continue;
             }
@@ -208,12 +209,19 @@ pub(super) fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let snap = &view.snapshot;
     let account = snap.active_account.clone();
     let mut saved = panel.tracks.clone();
-    saved.retain(|id, _| snap.remote.iter().any(|c| &c.card == id));
+
     for binding in &snap.bindings {
         if Some(&binding.account) == account.as_ref() {
             saved.insert(binding.card.clone(), radio_tracks(&binding.document));
         }
     }
+    saved.retain(|id, tracks| {
+        !tracks.is_empty()
+            && snap
+                .remote
+                .iter()
+                .any(|c| &c.card == id && !podcast_card(&c.document))
+    });
     let known: BTreeSet<_> = saved.values().flatten().map(|t| t.url.clone()).collect();
     let mut pending = panel.saving.clone();
     for job in &snap.jobs {

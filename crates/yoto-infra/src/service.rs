@@ -1481,9 +1481,9 @@ impl Service {
             }
             Command::RadioTracks { account, card } => {
                 let token = self.auth.access(&account, Scope::UserContentView).await?;
-                let doc = self.api.card(&token, &card).await?;
+                let stations = self.api.stations(&token, &card).await?;
                 Ok(Reply::Data(
-                    serde_json::to_value(crate::api::radio_tracks(&doc)).map_err(storage)?,
+                    serde_json::to_value(stations).map_err(storage)?,
                 ))
             }
             Command::CreateStation {
@@ -1492,7 +1492,8 @@ impl Service {
                 url,
                 format,
             } => {
-                let draft = Playlist::stream(title, url, format)?;
+                let mut draft = Playlist::stream(title, url, format)?;
+                draft.metadata.category = Category::Radio;
                 crate::api::write_playlist(&draft, &account, &[], &Default::default(), None)?;
                 self.auth.access(&account, Scope::UserContentManage).await?;
                 self.enqueue_cloud(account, draft, CloudPlaylistWrite::Create)
