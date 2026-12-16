@@ -1721,20 +1721,10 @@ impl Render for TrimPanel {
                 div()
                     .child(theme::heading(self.media.title.clone(), 22.))
                     .child(
-                        theme::meta(if self.media.author.trim().is_empty() {
-                            format!(
-                                "{} · {}",
-                                duration_text(range.duration().seconds()),
-                                library::source_label(&self.media)
-                            )
-                        } else {
-                            format!(
-                                "{} · {} · {}",
-                                duration_text(range.duration().seconds()),
-                                self.media.author,
-                                library::source_label(&self.media)
-                            )
-                        })
+                        theme::meta(library::with_author(
+                            duration_text(range.duration().seconds()),
+                            &self.media.author,
+                        ))
                         .text_size(px(14.)),
                     ),
             )

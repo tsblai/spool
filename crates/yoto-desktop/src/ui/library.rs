@@ -15,13 +15,13 @@ impl AppView {
     }
 }
 
-/// Where an audio came from, as a parent names it.
-pub fn source_label(media: &MediaItem) -> &'static str {
-    match media.provenance {
-        Provenance::LocalFile { .. } => tr!("Fichier audio"),
+pub(super) fn with_author(duration: String, author: &str) -> String {
+    match author.trim() {
+        "" => duration,
+        name => format!("{duration} · {name}"),
     }
 }
-/// Duration, then the author when known, otherwise the source.
+
 fn media_meta(media: &MediaItem) -> String {
     let mut duration = duration_text(media.info.duration.seconds());
     if media.library_group().0 == "album"
@@ -29,11 +29,7 @@ fn media_meta(media: &MediaItem) -> String {
     {
         duration = format!("{position} · {duration}");
     }
-    if media.author.trim().is_empty() {
-        format!("{duration} · {}", source_label(media))
-    } else {
-        format!("{duration} · {}", media.author)
-    }
+    with_author(duration, &media.author)
 }
 /// « Découpé » only once a cut is ready: the first version is the original, and a cut
 /// still preparing or failed does not count.
