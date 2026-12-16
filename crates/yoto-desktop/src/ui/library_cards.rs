@@ -68,7 +68,7 @@ impl AppView {
         }
         self.library_card = key;
         self.filter_library(cx);
-        self.card_input = None;
+        self.book_title_click = None;
         self.selected_media = None;
         cx.notify();
     }
@@ -113,6 +113,7 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .pb(px(24.))
                 .children(groups.into_iter().map(|(card, count, seconds, icon)| {
                     let key = card.key.clone();
+                    let title_key = key.clone();
                     let family = theme::family_for(&key);
                     theme::card()
                         .id(element_id("library-card", &key))
@@ -131,7 +132,43 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
-                                .child(theme::heading(card.title.clone(), 14.25).w_full())
+                                .child(
+                                    theme::heading(card.title.clone(), 14.25)
+                                        .w_full()
+                                        .id(element_id("book-name", &card.key))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|v, _, _, _| v.book_title_click = None),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |v, event: &ClickEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                if event.click_count() == 2 {
+                                                    Edit::Book(title_key.clone())
+                                                        .open(v, window, cx);
+                                                } else if event.click_count() == 1 {
+                                                    // Only a title click waits for GPUI Linux's double-click interval.
+                                                    let target = title_key.clone();
+                                                    v.book_title_click =
+                                                        Some(cx.spawn(async move |weak, cx| {
+                                                            cx.background_executor()
+                                                                .timer(Duration::from_millis(400))
+                                                                .await;
+                                                            let _ = weak.update(cx, |v, cx| {
+                                                                if v.route == Route::Library
+                                                                    && v.library_card.is_none()
+                                                                    && v.search_index.iter().any(
+                                                                        |r| r.card.key == target,
+                                                                    )
+                                                                {
+                                                                    v.browse(Some(target), cx);
+                                                                }
+                                                            });
+                                                        }));
+                                                }
+                                            },
+                                        )),
+                                )
                                 .when(!card.subtitle.is_empty(), |d| {
                                     d.child(
                                         theme::meta(card.subtitle.clone())
@@ -184,137 +221,85 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .map(|r| &r.card)
     {
         let key = key.clone();
-        if let Some(input) = &view.card_input {
-            row = row
-                .child(theme::field(Input::new(input)).flex_1().min_w(px(150.)))
-                .child(theme::pill(
-                    Button::new("save-card")
-                        .label(label("Save", "Enregistrer"))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            let Some(input) = &v.card_input else { return };
-                            let title = input.read(cx).value().to_string();
-                            if let Err(error) = Rules::title(title.trim()) {
-                                v.report_error(error, cx);
-                                return;
-                            }
-                            v.send(
-                                Command::RenameLibraryCard {
-                                    key: key.clone(),
-                                    title,
-                                },
+        if key.starts_with("podcast:") {
+            let target = key.clone();
+            let running = view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
+            row = row.child(theme::pill(
+                Button::new("rescan-podcast")
+                    .label(if running { "Stop rescan" } else { "Rescan" })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        if running {
+                            v.stop_import(cx);
+                        } else {
+                            v.rescan_podcast(target.clone(), window, cx);
+                        }
+                    })),
+                Look::Outline,
+                Height::Small,
+                !running && view.podcast_stop.is_some(),
+                cx,
+            ));
+        }
+        let sync_key = key.clone();
+        let sync_title = card.title.clone();
+        let title_key = key.clone();
+        row = row
+            .child(
+                theme::heading(card.title.clone(), 20.)
+                    .id("open-book-title")
+                    .truncate()
+                    .min_w_0()
+                    .flex_1()
+                    .on_click(cx.listener(move |v, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            Edit::Book(title_key.clone()).open(v, window, cx);
+                        }
+                    }))
+                    .context_menu(edit_menu(Edit::Author(key.clone()), cx)),
+            )
+            .child(theme::pill(
+                Button::new("sync-book")
+                    .label("Sync to Yoto")
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let Some(account) = v.snapshot.active_account.clone() else {
+                            v.warn(
+                                "Connect your Yoto account first, then return to this book.".into(),
                                 cx,
                             );
-                            v.card_input = None;
-                            cx.notify();
-                        })),
-                    Look::Primary,
-                    Height::Small,
-                    false,
-                    cx,
-                ))
-                .child(theme::pill(
-                    Button::new("cancel-card")
-                        .label(label("Cancel", "Annuler"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.card_input = None;
-                            cx.notify();
-                        })),
-                    Look::Ghost,
-                    Height::Small,
-                    false,
-                    cx,
-                ));
-        } else {
-            if key.starts_with("podcast:") {
-                let target = key.clone();
-                let running =
-                    view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
-                row = row.child(theme::pill(
-                    Button::new("rescan-podcast")
-                        .label(if running { "Stop rescan" } else { "Rescan" })
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            if running {
-                                v.stop_import(cx);
-                            } else {
-                                v.rescan_podcast(target.clone(), window, cx);
-                            }
-                        })),
-                    Look::Outline,
-                    Height::Small,
-                    !running && view.podcast_stop.is_some(),
-                    cx,
-                ));
-            }
-            let sync_key = key.clone();
-            let sync_title = card.title.clone();
-            let title = card.title.clone();
-            row = row
-                .child(
-                    theme::heading(title.clone(), 20.)
-                        .truncate()
-                        .min_w_0()
-                        .flex_1(),
-                )
-                .child(theme::pill(
-                    Button::new("sync-book")
-                        .label("Sync to Yoto")
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            let Some(account) = v.snapshot.active_account.clone() else {
-                                v.warn(
-                                    "Connect your Yoto account first, then return to this book."
-                                        .into(),
-                                    cx,
-                                );
-                                v.navigate(Route::Account, cx);
+                            v.navigate(Route::Account, cx);
+                            return;
+                        };
+                        // Sync the entire book independently of search or temporary view sorting.
+                        let mut media = vec![];
+                        let mut items: Vec<_> = v
+                            .search_index
+                            .iter()
+                            .filter(|r| r.card.key == sync_key)
+                            .map(|r| &v.snapshot.media[r.index])
+                            .collect();
+                        library::order_book(&v.snapshot, &mut items);
+                        for item in items {
+                            let Some(recipe) = library::default_recipe(&v.snapshot, item) else {
+                                v.warn("Wait for all files to finish importing.".into(), cx);
                                 return;
                             };
-                            // Sync the entire book independently of search or temporary view sorting.
-                            let mut media = vec![];
-                            let mut items: Vec<_> = v
-                                .search_index
-                                .iter()
-                                .filter(|r| r.card.key == sync_key)
-                                .map(|r| &v.snapshot.media[r.index])
-                                .collect();
-                            library::order_book(&v.snapshot, &mut items);
-                            for item in items {
-                                let Some(recipe) = library::default_recipe(&v.snapshot, item)
-                                else {
-                                    v.warn("Wait for all files to finish importing.".into(), cx);
-                                    return;
-                                };
-                                media.push((item.id, recipe));
-                            }
-                            v.send(
-                                Command::SyncBook {
-                                    account,
-                                    key: sync_key.clone(),
-                                    title: sync_title.clone(),
-                                    media,
-                                },
-                                cx,
-                            );
-                        })),
-                    Look::Primary,
-                    Height::Small,
-                    false,
-                    cx,
-                ))
-                .child(theme::pill(
-                    Button::new("rename-card")
-                        .label(label("Rename", "Renommer"))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            v.card_input = Some(cx.new(|cx| {
-                                InputState::new(window, cx).default_value(title.clone())
-                            }));
-                            cx.notify();
-                        })),
-                    Look::Outline,
-                    Height::Small,
-                    false,
-                    cx,
-                ));
-        }
+                            media.push((item.id, recipe));
+                        }
+                        v.send(
+                            Command::SyncBook {
+                                account,
+                                key: sync_key.clone(),
+                                title: sync_title.clone(),
+                                media,
+                            },
+                            cx,
+                        );
+                    })),
+                Look::Primary,
+                Height::Small,
+                false,
+                cx,
+            ));
     }
     if !view.selected_media_set.is_empty() || view.selected_media.is_some() {
         row = row.child(book_actions(view, cx));
@@ -445,6 +430,7 @@ fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement +
 
 #[derive(Clone)]
 pub(super) enum Edit {
+    Book(String),
     Author(String),
     File(MediaId),
 }
@@ -454,91 +440,123 @@ pub(super) fn edit_menu(
     cx: &Context<AppView>,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
     let owner = cx.entity().downgrade();
-    let action = match target {
-        Edit::Author(_) => label("Change author", "Modifier l’auteur"),
-        Edit::File(_) => label("Rename file", "Renommer le fichier"),
-    };
     move |menu, _, _| {
-        let owner = owner.clone();
+        let item = |edit: Edit| {
+            let owner = owner.clone();
+            PopupMenuItem::new(edit.label()).on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |v, cx| edit.open(v, window, cx));
+            })
+        };
+        let menu = if let Edit::Author(key) = &target {
+            menu.item(item(Edit::Book(key.clone())))
+        } else {
+            menu
+        };
+        menu.item(item(target.clone()))
+    }
+}
+
+impl Edit {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Book(_) => label("Rename", "Renommer"),
+            Self::Author(_) => label("Change author", "Modifier l’auteur"),
+            Self::File(_) => label("Rename file", "Renommer le fichier"),
+        }
+    }
+    fn open(&self, v: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) {
+        v.book_title_click = None;
+        let action = self.label();
+        let target = self;
+        let initial = match target {
+            Edit::Book(key) => v
+                .search_index
+                .iter()
+                .find(|r| &r.card.key == key)
+                .map(|r| r.card.title.clone()),
+
+            Edit::Author(key) => v
+                .search_index
+                .iter()
+                .find(|r| &r.card.key == key)
+                .map(|r| r.card.subtitle.clone()),
+            Edit::File(id) => v
+                .snapshot
+                .media
+                .iter()
+                .find(|m| m.id == *id)
+                .map(|m| m.title.clone()),
+        };
+        let Some(initial) = initial else { return };
+        let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let target = target.clone();
-        menu.item(PopupMenuItem::new(action).on_click(move |_, window, cx| {
-            let _ = owner.update(cx, |v, cx| {
-                let initial = match &target {
-                    Edit::Author(key) => v
-                        .search_index
-                        .iter()
-                        .find(|r| &r.card.key == key)
-                        .map(|r| r.card.subtitle.clone()),
-                    Edit::File(id) => v
-                        .snapshot
-                        .media
-                        .iter()
-                        .find(|m| m.id == *id)
-                        .map(|m| m.title.clone()),
-                };
-                let Some(initial) = initial else { return };
-                let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
-                let target = target.clone();
-                let owner = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, _, cx| {
-                    let input = field.clone();
-                    let owner = owner.clone();
-                    let edit = target.clone();
-                    let save = theme::pill(
-                        Button::new("save-library-edit")
-                            .label(label("Save", "Enregistrer"))
-                            .on_click(move |_, window, cx| {
-                                let text = input.read(cx).value().trim().to_owned();
-                                let _ = owner.update(cx, |v, cx| {
-                                    let command = match &edit {
-                                        Edit::Author(key) => Command::SetBookAuthor {
-                                            key: key.clone(),
-                                            author: text,
-                                        },
-                                        Edit::File(id) => {
-                                            let Some(m) =
-                                                v.snapshot.media.iter().find(|m| m.id == *id)
-                                            else {
-                                                return;
-                                            };
-                                            Command::UpdateMedia {
-                                                media: *id,
-                                                metadata: MediaMetadata {
-                                                    title: text,
-                                                    author: m.author.clone(),
-                                                    tags: m.tags.clone(),
-                                                },
-                                            }
-                                        }
+        let owner = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let input = field.clone();
+            let owner = owner.clone();
+            let edit = target.clone();
+            let save = theme::pill(
+                Button::new("save-library-edit")
+                    .label(label("Save", "Enregistrer"))
+                    .on_click(move |_, window, cx| {
+                        let text = input.read(cx).value().trim().to_owned();
+                        let _ = owner.update(cx, |v, cx| {
+                            let command = match &edit {
+                                Edit::Book(key) => {
+                                    if let Err(error) = Rules::title(&text) {
+                                        v.report_error(error, cx);
+                                        return;
+                                    }
+                                    Command::RenameLibraryCard {
+                                        key: key.clone(),
+                                        title: text,
+                                    }
+                                }
+                                Edit::Author(key) => Command::SetBookAuthor {
+                                    key: key.clone(),
+                                    author: text,
+                                },
+                                Edit::File(id) => {
+                                    let Some(m) = v.snapshot.media.iter().find(|m| m.id == *id)
+                                    else {
+                                        return;
                                     };
-                                    v.send(command, cx);
-                                });
-                                window.close_dialog(cx);
-                            }),
-                        Look::Primary,
-                        Height::Medium,
-                        false,
-                        cx,
-                    );
-                    dialog.title(action).w(px(440.)).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(theme::field(Input::new(&field)))
-                            .when(matches!(target, Edit::Author(_)), |d| {
-                                d.child(theme::note(
-                                    label(
-                                        "Clear to restore the original author.",
-                                        "Effacez pour restaurer l’auteur d’origine.",
-                                    )
-                                    .to_owned(),
-                                ))
-                            })
-                            .child(save),
-                    )
-                });
-            });
-        }))
+                                    Command::UpdateMedia {
+                                        media: *id,
+                                        metadata: MediaMetadata {
+                                            title: text,
+                                            author: m.author.clone(),
+                                            tags: m.tags.clone(),
+                                        },
+                                    }
+                                }
+                            };
+                            v.send(command, cx);
+                        });
+                        window.close_dialog(cx);
+                    }),
+                Look::Primary,
+                Height::Medium,
+                false,
+                cx,
+            );
+            dialog.title(action).w(px(440.)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(theme::field(Input::new(&field)))
+                    .when(matches!(target, Edit::Author(_)), |d| {
+                        d.child(theme::note(
+                            label(
+                                "Clear to restore the original author.",
+                                "Effacez pour restaurer l’auteur d’origine.",
+                            )
+                            .to_owned(),
+                        ))
+                    })
+                    .child(save),
+            )
+        });
     }
 }

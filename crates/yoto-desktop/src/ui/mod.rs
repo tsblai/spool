@@ -64,7 +64,7 @@ pub struct AppView {
     /// The last export or import dialog, kept while it runs so its result is not lost.
     transfer: Option<Entity<transfer::LibraryTransfer>>,
     library_card: Option<String>,
-    card_input: Option<Entity<InputState>>,
+    book_title_click: Option<Task<()>>,
     pub library_rows: Vec<usize>,
     playlist_media_choices: Arc<editor::MediaChoices>,
     playlist_icon_choices: Arc<pixelart::IconChoices>,
@@ -114,6 +114,7 @@ impl AppView {
         if route == Route::Radio && self.route != route && !self.radio.loaded {
             self.refresh_radio(cx);
         }
+        self.book_title_click = None;
         self.route = route;
         self.error = None;
         self.status = tr!("Prêt.").into();
@@ -236,7 +237,7 @@ impl AppView {
             account_sync_details_open: false,
             transfer: None,
             library_card: None,
-            card_input: None,
+            book_title_click: None,
             library_rows,
             playlist_media_choices,
             playlist_icon_choices,
@@ -337,7 +338,7 @@ impl AppView {
             ) {
                 self.sort = CatalogueSort::Title;
             }
-            self.card_input = None;
+            self.book_title_click = None;
         }
         self.library_rows.retain(|i| *i < index.len());
         self.book_count = book_count(&index);

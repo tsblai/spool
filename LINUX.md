@@ -255,7 +255,9 @@ and run `cargo test -p yoto-desktop podcast::minuspod::tests::live_cut -- --igno
 
 ## Editing the local library
 
-Right-click a book in **Books** and choose **Change author**. Clear the field
+Right-click a book or its open title and choose **Rename**, or double-click
+the name in either view. Choose **Change author** from the same menu to
+edit the displayed author. Clear the field
 to restore the imported author. This changes the local display and search
 without changing the source artist, podcast identity or Yoto playlist.
 
