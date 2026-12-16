@@ -210,6 +210,8 @@ impl TransportLoop {
                 | PlayerCommand::Pause
                 | PlayerCommand::Resume
                 | PlayerCommand::Stop
+                | PlayerCommand::BluetoothDisconnect
+                | PlayerCommand::BluetoothOff
         ) {
             return Ok(CommandResult::Sent);
         }
@@ -280,6 +282,9 @@ async fn drive(
                 let broken=matches!(result,Ok(Err(Failure::Ambiguous)));
                 let _=reply.send(result.unwrap_or(Ok(CommandResult::Sent)));
                 if broken{return Err(Failure::Ambiguous)}
+                if matches!(command,PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect){
+                    probe=None;
+                }
             }
             _=tick.tick()=>{
                 let watching=seen.borrow().is_some_and(|t|t.elapsed()<Duration::from_secs(8));
@@ -358,9 +363,10 @@ fn observation_matches(command: &PlayerCommand, topic: &str, prefix: &str, retai
 }
 pub fn availability(device: &Device, command: &PlayerCommand) -> Result<()> {
     match command {
-        PlayerCommand::Ambient{..}|PlayerCommand::DisplayPreview{..}|PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect => {
-            if device.product.as_deref()!=Some("v2") || matches!(command,PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect) { return Err(Failure::Compatibility(format!("No verified public capability mapping for {:?} on model {:?}. Model-specific commands are unavailable until that mapping is established.",command,device.product))); }
+        PlayerCommand::Ambient{..}|PlayerCommand::DisplayPreview{..} => {
+            if device.product.as_deref()!=Some("v2") { return Err(Failure::Compatibility(format!("No verified public capability mapping for {:?} on model {:?}. Model-specific commands are unavailable until that mapping is established.",command,device.product))); }
         }
+        PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect=>{},
         PlayerCommand::BluetoothState=>return Err(Failure::Compatibility("The Bluetooth-state response topic/correlation is not documented; a current observation cannot be confirmed.".into())),
         PlayerCommand::BluetoothOn|PlayerCommand::BluetoothDeleteBond{..}|PlayerCommand::BluetoothConnect{..}=>{ encode(command)?; }
         PlayerCommand::Volume{..}|PlayerCommand::SleepTimer{..}|PlayerCommand::Reboot|PlayerCommand::Start{..}|PlayerCommand::Stop|PlayerCommand::Pause|PlayerCommand::Resume|PlayerCommand::Events|PlayerCommand::Status=>{},
@@ -521,13 +527,20 @@ mod transport_tests {
                     .await
                     .unwrap();
             }
-            for action in ["start", "pause", "resume", "stop"] {
+            for action in [
+                "card/start",
+                "card/pause",
+                "card/resume",
+                "card/stop",
+                "bluetooth/disconnect",
+                "bluetooth/off",
+            ] {
                 let (header, body) = packet(&mut stream).await;
                 assert_eq!(header, 0x30);
                 let n = u16::from_be_bytes([body[0], body[1]]) as usize;
                 assert_eq!(
                     &body[2..2 + n],
-                    format!("device/x/command/card/{action}").as_bytes()
+                    format!("device/x/command/{action}").as_bytes()
                 );
                 // No response. The sender must finish without a timeout or a broker disconnect.
             }
@@ -545,7 +558,10 @@ mod transport_tests {
                 PlayerCommand::Pause,
                 PlayerCommand::Resume,
                 PlayerCommand::Stop,
+                PlayerCommand::BluetoothDisconnect,
+                PlayerCommand::BluetoothOff,
             ] {
+                availability(&device, &command).unwrap();
                 assert!(matches!(
                     link.send(command).await.unwrap(),
                     CommandResult::Sent

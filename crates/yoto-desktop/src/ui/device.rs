@@ -910,7 +910,13 @@ impl DevicePanel {
         card.into_any_element()
     }
     /// « Jour et nuit », the collapsed « Plus de réglages » and their content.
-    pub fn settings(&mut self, advanced: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub fn settings(
+        &mut self,
+        advanced: bool,
+        online: bool,
+        connected: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let night = self.night;
         let mut column = div().flex().flex_col().gap(px(12.));
         let mut card = theme::card().px(px(20.)).py(px(18.)).child(
@@ -1015,27 +1021,104 @@ impl DevicePanel {
                     cx,
                 )));
         }
-        column = column.child(card).child(
-            theme::disclosure(
-                "device-more",
-                tr!("Plus de réglages"),
-                if advanced {
-                    tr!("Casque, arrêt auto, raccourcis, commandes techniques")
-                } else {
-                    tr!("Nom, casque, arrêt automatique")
-                },
-                self.more_open,
-                cx,
-            )
-            .on_click(cx.listener(|p, _, _, cx| {
-                p.more_open = !p.more_open;
-                cx.notify();
-            })),
-        );
+        column = column
+            .child(self.bluetooth(online, connected, cx))
+            .child(card)
+            .child(
+                theme::disclosure(
+                    "device-more",
+                    tr!("Plus de réglages"),
+                    if advanced {
+                        tr!("Casque, arrêt auto, raccourcis, commandes techniques")
+                    } else {
+                        tr!("Nom, casque, arrêt automatique")
+                    },
+                    self.more_open,
+                    cx,
+                )
+                .on_click(cx.listener(|p, _, _, cx| {
+                    p.more_open = !p.more_open;
+                    cx.notify();
+                })),
+            );
         if self.more_open {
             column = column.child(self.more(advanced, cx));
         }
         column.into_any_element()
+    }
+    fn bluetooth(&self, online: bool, connected: Option<bool>, cx: &mut Context<Self>) -> Div {
+        let mut card = theme::card()
+            .child(theme::heading("Bluetooth", 19.))
+            .child(theme::note(match (online, connected) {
+                (false, _) => "Player offline",
+                (true, Some(true)) => "Bluetooth headphones connected",
+                (true, Some(false)) => "No Bluetooth headphones connected",
+                (true, None) => "Headphone connection unknown",
+            }));
+        if online {
+            let mut actions = div().flex().flex_wrap().gap(px(8.));
+            for (label, command) in [
+                ("Refresh status", PlayerCommand::Status),
+                ("Disconnect", PlayerCommand::BluetoothDisconnect),
+                ("Turn off now", PlayerCommand::BluetoothOff),
+            ] {
+                actions = actions.child(theme::pill(
+                    Button::new(label)
+                        .label(label)
+                        .on_click(cx.listener(move |p, _, _, cx| p.player(command.clone(), cx))),
+                    Look::Outline,
+                    Height::Small,
+                    false,
+                    cx,
+                ));
+            }
+            card = card.child(actions);
+        }
+        if self.loaded {
+            let enabled = self.value(Field::BluetoothEnabled, cx);
+            card = card
+                .child(
+                    Checkbox::new("allow-bluetooth")
+                        .label("Enable Bluetooth")
+                        .checked(enabled == "1")
+                        .on_click(cx.listener(|p, checked, window, cx| {
+                            p.stored(Field::BluetoothEnabled).update(cx, |s, cx| {
+                                s.set_value(if *checked { "1" } else { "0" }, window, cx)
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("headphones")
+                        .label(tr!("Casque Bluetooth"))
+                        .checked(self.headphones)
+                        .on_click(cx.listener(|p, checked, _, cx| {
+                            p.headphones = *checked;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("limited")
+                        .label(tr!("Limiter le volume du casque"))
+                        .checked(self.limited)
+                        .on_click(cx.listener(|p, checked, _, cx| {
+                            p.limited = *checked;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div().flex().justify_end().child(theme::pill(
+                        Button::new("save-device-bluetooth")
+                            .label("Save player settings")
+                            .on_click(cx.listener(|p, _, _, cx| p.save(cx))),
+                        Look::Soft(&theme::SKY),
+                        Height::Medium,
+                        false,
+                        cx,
+                    )),
+                );
+        }
+        card
     }
     /// Everything behind « Plus de réglages »: rarely changed settings, the raw Yoto
     /// values, beta shortcuts and the technical player commands.
@@ -1075,24 +1158,6 @@ impl DevicePanel {
                             p.repeat = *checked;
                             cx.notify();
                         })),
-                )
-                .child(
-                    Checkbox::new("headphones")
-                        .label(tr!("Casque Bluetooth"))
-                        .checked(self.headphones)
-                        .on_click(cx.listener(|p, checked, _, cx| {
-                            p.headphones = *checked;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Checkbox::new("limited")
-                        .label(tr!("Limiter le volume du casque"))
-                        .checked(self.limited)
-                        .on_click(cx.listener(|p, checked, _, cx| {
-                            p.limited = *checked;
-                            cx.notify();
-                        })),
                 );
         }
         if self.loaded && advanced {
@@ -1104,7 +1169,6 @@ impl DevicePanel {
             let mut raw = row();
             for field in [
                 Field::VolumeLevel,
-                Field::BluetoothEnabled,
                 Field::ClockFace,
                 Field::Locale,
                 Field::HourFormat,
@@ -1185,9 +1249,6 @@ impl DevicePanel {
         for command in [
             PlayerCommand::Status,
             PlayerCommand::Events,
-            PlayerCommand::BluetoothState,
-            PlayerCommand::BluetoothOff,
-            PlayerCommand::BluetoothDisconnect,
             PlayerCommand::Reboot,
         ] {
             let label = wording::labels::player_command(&command);

@@ -512,7 +512,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
             panel.update(cx, |p, cx| {
                 (
                     p.play_card(&snapshot.remote, online, cx),
-                    Some(p.settings(advanced, cx)),
+                    Some(p.settings(advanced, online, view.selected_device.as_ref().and_then(|id|view.player_live.get(id)).filter(|l|l.connected).and_then(|l|l.status["bluetoothHp"].as_bool()), cx)),
                 )
             })
         }
