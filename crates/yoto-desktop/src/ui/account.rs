@@ -252,15 +252,11 @@ fn accounts(view: &AppView, cx: &mut Context<AppView>) -> Vec<AnyElement> {
                         ),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .child(tr!("Un autre compte Yoto ?")),
-                        )
-                        .child(theme::meta(tr!("Par exemple celui des grands-parents."))),
+                    div().flex_1().min_w_0().child(
+                        div()
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child(tr!("Un autre compte Yoto ?")),
+                    ),
                 )
                 .child(theme::pill(
                     Button::new("login")
