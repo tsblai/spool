@@ -194,7 +194,7 @@ fn extract(path: PathBuf, i: usize, dest: PathBuf) -> Result<()> {
     ensure!(n == size, "Invalid ZIP length");
     Ok(())
 }
-fn sort_key(name: &str) -> String {
+pub(crate) fn sort_key(name: &str) -> String {
     let mut key = String::new();
     let mut digits = String::new();
     for c in name.to_lowercase().chars().chain([' ']) {
@@ -257,6 +257,22 @@ pub async fn run(
         })
         .collect();
     let mut items = vec![];
+    let filename = |t: &Track| {
+        let key = format!(
+            "{prefix}-{:x}",
+            Sha256::digest(format!("{identity}\0{}", t.name))
+        );
+        let name = format!("{key}.audio");
+        (key, name)
+    };
+    let mut downloads = Downloads::new(
+        tracks.iter().filter_map(|t| match &t.input {
+            Input::Web(url) if !library.contains_key(&filename(t).1) => Some(url.clone()),
+            _ => None,
+        }),
+        stop.clone(),
+        1 << 30,
+    );
     let mut failures = vec![];
     for (i, t) in tracks.into_iter().enumerate() {
         ensure!(
@@ -269,22 +285,18 @@ pub async fn run(
             "Importing"
         };
         progress.send_replace(format!("{stage} {} / {total} · {}", i + 1, t.title));
+        let (key, name) = filename(&t);
         let result: Result<MediaItem> = async {
-            let key = format!(
-                "{prefix}-{:x}",
-                Sha256::digest(format!("{identity}\0{}", t.name))
-            );
-            let name = format!("{key}.audio");
             let mut m = if let Some(m) = library.remove(&name) {
                 m
             } else {
-                let dir = tempfile::tempdir()?;
+                let dir = match &t.input {
+                    Input::Web(url) => downloads.take(url).await?,
+                    _ => tempfile::tempdir()?,
+                };
                 let path = dir.path().join(name);
                 match t.input {
-                    Input::Web(url) => {
-                        download(url, tokio::fs::File::create(&path).await?, 1 << 30, &stop)
-                            .await?;
-                    }
+                    Input::Web(_) => tokio::fs::rename(dir.path().join("source"), &path).await?,
                     Input::File(file) => {
                         tokio::fs::copy(file, &path).await?;
                     }

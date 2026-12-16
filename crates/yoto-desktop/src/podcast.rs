@@ -1,11 +1,13 @@
 //! Import RSS enclosures through Spool's normal local media and playlist commands.
 pub(crate) mod audiobooks;
 pub(crate) mod collections;
+mod downloads;
 pub(crate) mod minuspod;
 pub(crate) mod pending;
 mod yoto;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
+use downloads::Downloads;
 use reqwest::Url;
 use sha2::{Digest, Sha256};
 use std::{
@@ -369,10 +371,11 @@ async fn download(
 }
 async fn write_response(
     mut response: reqwest::Response,
-    mut out: impl tokio::io::AsyncWrite + Unpin,
+    out: impl tokio::io::AsyncWrite + Unpin,
     limit: u64,
     stop: &AtomicBool,
 ) -> Result<Url> {
+    let mut out = tokio::io::BufWriter::with_capacity(256 * 1024, out);
     let mut bytes = 0;
     while let Some(chunk) = response
         .chunk()
@@ -393,12 +396,12 @@ async fn import_file(service: &Session, path: &std::path::Path) -> Result<MediaI
     // by stable source name before submitting a replacement from a new tempdir.
     let mut submitted = false;
     loop {
-        let snapshot = service.snapshot().await?;
-        if let Some(media)=snapshot.media.into_iter().find(|m|matches!(&m.provenance,Provenance::LocalFile{name} if Some(std::ffi::OsStr::new(name))==path.file_name())){
-            return Ok(media)
+        let (found, jobs) = service.import_status(path).await?;
+        if let Some(media) = found {
+            return Ok(media);
         }
         let mut active = false;
-        for job in snapshot.jobs {
+        for job in jobs {
             let JobRequest::Import {
                 selection: ImportSelection::LocalFile { path: ref p },
             } = job.request
@@ -425,7 +428,12 @@ async fn import_file(service: &Session, path: &std::path::Path) -> Result<MediaI
                 .await?;
             submitted = true;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(if service.is_owner() {
+            50
+        } else {
+            500
+        }))
+        .await;
     }
 }
 fn batches(items: &[MediaItem]) -> Result<Vec<Vec<&MediaItem>>> {
@@ -566,6 +574,7 @@ async fn episode(
     processor: Option<&minuspod::MinusPod>,
     library: &mut HashMap<String, MediaItem>,
     restore: Option<MediaItem>,
+    downloads: &mut Downloads,
     stop: &AtomicBool,
 ) -> Result<MediaItem> {
     let name = episode_name(source, processor.is_some(), &e.id);
@@ -573,15 +582,9 @@ async fn episode(
     let mut m = if let Some(m) = library.remove(&name) {
         m
     } else {
-        let tmp = tempfile::tempdir()?;
+        let tmp = downloads.take(&e.url).await?;
         let path = tmp.path().join(name);
-        download(
-            e.url.clone(),
-            tokio::fs::File::create(&path).await?,
-            512 << 20,
-            stop,
-        )
-        .await?;
+        tokio::fs::rename(tmp.path().join("source"), &path).await?;
         let mut header = [0; 12];
         tokio::fs::File::open(&path)
             .await?
@@ -831,6 +834,17 @@ pub async fn run(
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut missing = 0;
+    let mut downloads = Downloads::new(
+        feed.episodes
+            .iter()
+            .filter(|e| {
+                let name = episode_name(&source, strip_ads, &e.id);
+                library.get(&name).is_none_or(|m| absent.contains(&m.id))
+            })
+            .map(|e| e.url.clone()),
+        stop.clone(),
+        512 << 20,
+    );
     for (i, e) in feed.episodes.into_iter().enumerate() {
         ensure!(
             !stop.load(Ordering::Relaxed),
@@ -866,6 +880,7 @@ pub async fn run(
             processor.as_ref(),
             &mut library,
             restore,
+            &mut downloads,
             &stop,
         )
         .await
@@ -1267,6 +1282,11 @@ mod tests {
             .await?;
             let mut library = HashMap::new();
             let stop = AtomicBool::new(false);
+            let mut downloads = Downloads::new(
+                std::iter::once(entry.url.clone()),
+                Arc::new(AtomicBool::new(false)),
+                512 << 20,
+            );
             let m = episode(
                 &service,
                 &feed.title,
@@ -1275,6 +1295,7 @@ mod tests {
                 None,
                 &mut library,
                 None,
+                &mut downloads,
                 &stop,
             )
             .await?;
@@ -1289,6 +1310,7 @@ mod tests {
                 None,
                 &mut library,
                 None,
+                &mut downloads,
                 &stop,
             )
             .await?;

@@ -77,6 +77,22 @@ impl Session {
             }
         }
     }
+    pub async fn import_status(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(Option<MediaItem>, Vec<Job>)> {
+        if let Some(owner) = &self.owner {
+            let owner = owner.clone();
+            let path = path.to_owned();
+            return tokio::task::spawn_blocking(move || owner.db.import_status(&path))
+                .await
+                .map_err(crate::storage)?;
+        }
+        let snapshot = self.snapshot().await?;
+        let found=snapshot.media.into_iter().find(|m|matches!(&m.provenance,Provenance::LocalFile{name} if Some(std::ffi::OsStr::new(name))==path.file_name()));
+        Ok((found, snapshot.jobs))
+    }
+
     pub async fn snapshot(&self) -> Result<Snapshot> {
         match &self.owner {
             Some(owner) => {

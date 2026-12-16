@@ -48,7 +48,8 @@ was interrupted, check **Imports** for reconciliation before uploading again.
 
 Drop files or folders anywhere in Spool. The scanner includes nested disc
 folders, ignores non-audio files and symbolic links, and queues each path
-only once per drop. The active library’s managed assets are excluded.
+only once per drop. Folder contents enter the queue in natural filename order
+so track 2 precedes track 10. The active library’s managed assets are excluded.
 
 Spool converts embedded album artwork to a 16×16 Yoto icon during import.
 It prefers the front cover, preserves the original audio and artwork, and
@@ -307,6 +308,11 @@ decodes only as playback progresses. The same temporary source is reused for
 seeks. FFmpeg remains required for imports and audio processing.
 
 ## Restarting a web import
+
+Spool downloads up to three tracks at once for podcasts, Internet Archive
+folders and Yoto playlists. Imports follow the selected episode order,
+natural filename order or Yoto track order, even when a later download
+finishes first. Temporary downloads are discarded when you stop the import.
 
 Closing Spool during a podcast import, rescan, Internet Archive folder import
 or AudioVault import leaves the request in the current profile. Reopen the same

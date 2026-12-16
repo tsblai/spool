@@ -67,22 +67,16 @@ fn tracks(doc: &Value) -> Result<Vec<Audio>> {
 async fn save_track(
     service: &Session,
     track: Audio,
+    downloads: &mut Downloads,
     album: &str,
     artist: &str,
     index: usize,
     name: &str,
     stop: &AtomicBool,
 ) -> Result<MediaItem> {
-    let dir = tempfile::tempdir()?;
+    let dir = downloads.take(&track.url).await?;
     let source = dir.path().join("source");
     let path = dir.path().join(name);
-    download(
-        track.url,
-        tokio::fs::File::create(&source).await?,
-        1 << 30,
-        stop,
-    )
-    .await?;
     ensure!(!stop.load(Ordering::Relaxed), "Stopped");
     // Copy compressed audio without re-encoding. The temporary source is dropped after import.
     let status = tokio::process::Command::new("/usr/bin/ffmpeg")
@@ -162,6 +156,23 @@ pub(super) async fn run(
             (name.as_str(), m)
         })
         .collect();
+    let filename = |index: usize, t: &Audio| {
+        let key = format!(
+            "yoto-{:x}",
+            Sha256::digest(format!("{account}\0{card}\0{index}\0{}", t.media))
+        );
+        let name = format!("{key}.{}", if t.mp3 { "mp3" } else { "m4a" });
+        (key, name)
+    };
+    let mut downloads = Downloads::new(
+        audio.iter().enumerate().filter_map(|(i, t)| {
+            let (_, name) = filename(i + 1, t);
+            (!uploaded.contains_key(t.media.as_str()) && !existing.contains_key(name.as_str()))
+                .then(|| t.url.clone())
+        }),
+        stop.clone(),
+        1 << 30,
+    );
     let mut linked = Vec::new();
     let mut added = 0;
     for (i, t) in audio.into_iter().enumerate() {
@@ -172,17 +183,23 @@ pub(super) async fn run(
             linked.push((t.media, id));
             continue;
         }
-        let key = format!(
-            "yoto-{:x}",
-            Sha256::digest(format!("{account}\0{card}\0{index}\0{}", t.media))
-        );
-        let name = format!("{key}.{}", if t.mp3 { "mp3" } else { "m4a" });
+        let (key, name) = filename(index, &t);
         let remote = t.media.clone();
         let title = t.title.clone();
         let item = if let Some(m) = existing.get(name.as_str()) {
             (*m).clone()
         } else {
-            let m = save_track(&service, t, &album, &artist, index, &name, &stop).await?;
+            let m = save_track(
+                &service,
+                t,
+                &mut downloads,
+                &album,
+                &artist,
+                index,
+                &name,
+                &stop,
+            )
+            .await?;
             added += 1;
             m
         };
@@ -279,12 +296,18 @@ async fn download_imports_tagged_mp3_and_aac() -> Result<()> {
             mp3: i == 0,
         };
         let name = if i == 0 { "first.mp3" } else { "second.m4a" };
+        let mut downloads = Downloads::new(
+            std::iter::once(track.url.clone()),
+            Arc::new(AtomicBool::new(false)),
+            1 << 30,
+        );
         let item = FIXTURES
             .scope(
                 HashMap::from([("/audio".into(), sample.stdout)]),
                 save_track(
                     &service,
                     track,
+                    &mut downloads,
                     "Stories",
                     "Author",
                     i + 1,

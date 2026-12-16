@@ -1370,7 +1370,14 @@ fn expand_drop(
                     Err(_) => unreadable += 1,
                 }
             }
-            children.sort();
+            children.sort_by_cached_key(|path| {
+                (
+                    crate::podcast::collections::sort_key(
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
+                    ),
+                    path.file_name().unwrap_or_default().to_owned(),
+                )
+            });
             stack.extend(children.into_iter().rev());
         }
     }
@@ -2175,7 +2182,14 @@ mod tests {
         for dir in ["CD 2", "CD 1", "assets"] {
             std::fs::create_dir_all(album.join(dir)).unwrap();
         }
-        for file in ["CD 1/b.FLAC", "CD 2/a.mp3", "cover.jpg", "assets/copy.mp3"] {
+        for file in [
+            "CD 1/b.FLAC",
+            "CD 2/a.mp3",
+            "CD 2/10.mp3",
+            "CD 2/2.mp3",
+            "cover.jpg",
+            "assets/copy.mp3",
+        ] {
             std::fs::write(album.join(file), []).unwrap();
         }
         #[cfg(unix)]
@@ -2189,7 +2203,15 @@ mod tests {
             ],
             &assets,
         );
-        assert_eq!(files, [album.join("CD 1/b.FLAC"), album.join("CD 2/a.mp3")]);
+        assert_eq!(
+            files,
+            [
+                album.join("CD 1/b.FLAC"),
+                album.join("CD 2/2.mp3"),
+                album.join("CD 2/10.mp3"),
+                album.join("CD 2/a.mp3")
+            ]
+        );
         assert_eq!((ignored, failed), (1, 1));
     }
 }

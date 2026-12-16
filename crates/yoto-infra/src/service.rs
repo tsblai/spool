@@ -1044,20 +1044,28 @@ impl Service {
         }
         let _scanner = AbortScan(scanner);
         let mut organized = None;
+        let mut last_layout = std::time::Instant::now();
         // Changes to the queue invalidate the deadline, including writes from other sessions.
         let mut idle: Option<(u64, Option<u64>)> = None;
         let mut delay = 1;
         loop {
             let generations = [Table::Media, Table::Recipe, Table::Playlist, Table::Asset]
                 .map(|t| service.db.table_generation(t));
-            if !service.store.encrypted && organized != Some(generations) {
+            // Coalesce changes during a batch instead of walking the entire library per file.
+            let generation = service.db.table_generation(Table::Job);
+            let drained = idle.is_some_and(|(version, _)| version == generation);
+            if !service.store.encrypted
+                && organized != Some(generations)
+                && (last_layout.elapsed() >= std::time::Duration::from_secs(15)
+                    || (drained && last_layout.elapsed() >= std::time::Duration::from_secs(2)))
+            {
+                last_layout = std::time::Instant::now();
                 let owner = service.clone();
                 match tokio::task::spawn_blocking(move || owner.store.organize(&owner.db)).await {
                     Ok(Ok(())) => organized = Some(generations),
                     _ => eprintln!("Unable to organize library assets"),
                 }
             }
-            let generation = service.db.table_generation(Table::Job);
             if idle
                 .is_some_and(|(version, at)| generation == version && at.is_none_or(|t| t > now()))
             {
@@ -2293,9 +2301,13 @@ impl Service {
                 "Updater command requires the async service".into(),
             )),
             Command::Import(selections) => {
-                for selection in selections {
-                    self.enqueue(JobRequest::Import { selection })?;
-                }
+                // One commit preserves the supplied order and avoids a disk sync per file.
+                let jobs: Vec<_> = selections
+                    .into_iter()
+                    .map(|selection| Self::queued_job(JobRequest::Import { selection }))
+                    .collect();
+                self.db.admit_jobs(&jobs)?;
+                self.notify.notify_one();
                 Ok(Reply::Updated)
             }
             Command::NewPlaylist(title) => {
@@ -3106,8 +3118,8 @@ impl Service {
     fn save_job(&self, job: &Job) -> Result<()> {
         self.db.put(Table::Job, &job.id.to_string(), job)
     }
-    fn enqueue(&self, request: JobRequest) -> Result<JobId> {
-        let j = Job {
+    fn queued_job(request: JobRequest) -> Job {
+        Job {
             id: JobId::new(),
             request,
             state: JobState::Queued,
@@ -3115,7 +3127,10 @@ impl Service {
             created: now(),
             checkpoint: None,
             dismissed: false,
-        };
+        }
+    }
+    fn enqueue(&self, request: JobRequest) -> Result<JobId> {
+        let j = Self::queued_job(request);
         self.db.admit_job(&j)?;
         self.notify.notify_one();
         Ok(j.id)

@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn ensure_lookup_indexes(c: &Connection) -> Result<()> {
     c.execute_batch("
+        CREATE INDEX IF NOT EXISTS media_source_name ON media_items(json_extract(payload,'$.value.provenance.LocalFile.name'));
+        CREATE INDEX IF NOT EXISTS import_source_path ON jobs(json_extract(payload,'$.value.request.Import.selection.LocalFile.path'))
+        WHERE json_extract(payload,'$.value.request.Import.selection.LocalFile.path') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS jobs_imported_media ON jobs(json_extract(payload,'$.value.state.Completed.output.Imported.media'))
         WHERE json_extract(payload,'$.value.state.Completed.output.Imported.media') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS jobs_encoding_recipe ON jobs(json_extract(payload,'$.value.request.Encode.recipe'))
@@ -79,6 +82,44 @@ const DUE: &str = "SELECT id,payload FROM jobs INDEXED BY jobs_due
  WHERE scheduled_at<=?1 ORDER BY scheduled_at,rowid";
 
 impl Database {
+    pub(crate) fn import_status(&self, path: &Path) -> Result<(Option<MediaItem>, Vec<Job>)> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| storage("Missing import filename"))?;
+        let c = self.lock()?;
+        let found: Option<String> = c
+            .query_row(
+                "SELECT payload FROM media_items
+             WHERE json_extract(payload,'$.value.provenance.LocalFile.name')=?1 LIMIT 1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(json) = found {
+            return Ok((Some(decode(&json)?), vec![]));
+        }
+        // Pending work can belong to a previous temporary directory. Only surface
+        // terminal failures for this exact submission.
+        let mut q=c.prepare(
+            "SELECT payload FROM jobs WHERE state IN ('Queued','Running','Retry')
+             AND json_extract(payload,'$.value.request.Import.selection.LocalFile.path') IS NOT NULL
+             AND substr(json_extract(payload,'$.value.request.Import.selection.LocalFile.path'),-length(?2))=?2
+             UNION ALL SELECT payload FROM jobs
+             WHERE json_extract(payload,'$.value.request.Import.selection.LocalFile.path')=?1
+             AND state IN ('Failed','Cancelled')"
+        ).map_err(storage)?;
+        let jobs = q
+            .query_map(params![path.to_string_lossy().as_ref(), name], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(storage)?
+            .map(|r| decode(&r.map_err(storage)?))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((None, jobs))
+    }
+
     pub(crate) fn indexed_jobs(
         &self,
         filter: &'static str,
@@ -255,6 +296,42 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn indexed_scheduler_import_batch_preserves_order_and_resumes_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(&root.path().join("catalogue"), &[5; 32]).unwrap();
+        let mut jobs = ["2.mp3", "10.mp3"].map(|name| Job {
+            id: JobId::new(),
+            request: JobRequest::Import {
+                selection: ImportSelection::LocalFile {
+                    path: root.path().join(name),
+                },
+            },
+            state: JobState::Queued,
+            attempts: 0,
+            created: 1,
+            checkpoint: None,
+            dismissed: false,
+        });
+        db.admit_jobs(&jobs).unwrap();
+        assert_eq!(db.next_job(1).unwrap().unwrap().id, jobs[0].id);
+        let retry = Path::new("other/2.mp3");
+        let (_, active) = db.import_status(retry).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, jobs[0].id);
+        jobs[0].state = JobState::Cancelled;
+        db.put(Table::Job, &jobs[0].id.to_string(), &jobs[0])
+            .unwrap();
+        assert_eq!(db.next_job(1).unwrap().unwrap().id, jobs[1].id);
+        assert!(db.import_status(retry).unwrap().1.is_empty());
+        assert_eq!(
+            db.import_status(&root.path().join("2.mp3"))
+                .unwrap()
+                .1
+                .len(),
+            1
+        );
+    }
     #[test]
     fn indexed_scheduler_backfills_existing_jobs_and_skips_history() {
         let root = tempfile::tempdir().unwrap();

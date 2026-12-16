@@ -526,15 +526,28 @@ impl Database {
     }
     /// Admission and retry use the same durable account/playlist exclusion under one transaction.
     pub fn admit_job(&self, job: &Job) -> Result<()> {
+        self.admit_jobs(std::slice::from_ref(job))
+    }
+    pub(crate) fn admit_jobs(&self, jobs: &[Job]) -> Result<()> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
         let mut c = self.lock()?;
         let tx = c.transaction().map_err(storage)?;
-        publication_guard(&tx, job, false)?;
-        let json = serde_json::to_string(&Envelope {
-            version: 1,
-            value: job,
-        })
-        .map_err(storage)?;
-        tx.execute("INSERT INTO jobs(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", params![job.id.to_string(),json]).map_err(storage)?;
+        {
+            let mut insert=tx.prepare("INSERT INTO jobs(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload").map_err(storage)?;
+            for job in jobs {
+                publication_guard(&tx, job, false)?;
+                let json = serde_json::to_string(&Envelope {
+                    version: 1,
+                    value: job,
+                })
+                .map_err(storage)?;
+                insert
+                    .execute(params![job.id.to_string(), json])
+                    .map_err(storage)?;
+            }
+        }
         tx.commit().map_err(storage)?;
         self.changed_tables(&[Table::Job]);
         Ok(())
