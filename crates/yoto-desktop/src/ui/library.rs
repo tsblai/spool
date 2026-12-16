@@ -292,14 +292,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
         });
     let count = view.snapshot.media.len();
     let header = theme::header_row(
-        theme::screen_header(
-            tr!("Médiathèque"),
-            trn!(
-                "{count} audio · sur cet ordinateur",
-                "{count} audios · sur cet ordinateur",
-                count
-            ),
-        ),
+        theme::heading(tr!("Médiathèque"), 32.).truncate(),
         vec![
             theme::pill(
                 Button::new("add-file")

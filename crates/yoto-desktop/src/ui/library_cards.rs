@@ -84,7 +84,7 @@ impl AppView {
             .filter(|i| {
                 self.library_card
                     .as_ref()
-                    .is_none_or(|key| key.is_empty() || *key == self.search_index[*i].card.key)
+                    .is_none_or(|key| *key == self.search_index[*i].card.key)
             })
             .collect()
     }
@@ -173,23 +173,14 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let mut row = div().flex().items_center().gap(px(10.)).flex_wrap();
     let cards = view.library_card.is_none();
-    row = row
-        .child(theme::segment(
-            Button::new("show-cards")
-                .label(label("Books", "Livres"))
-                .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
-            cards,
-            Height::Small,
-            cx,
-        ))
-        .child(theme::segment(
-            Button::new("show-all")
-                .label(label("Files", "Fichiers"))
-                .on_click(cx.listener(|v, _, _, cx| v.browse(Some(String::new()), cx))),
-            view.library_card.as_deref() == Some(""),
-            Height::Small,
-            cx,
-        ));
+    row = row.child(theme::segment(
+        Button::new("show-cards")
+            .label(label("Books", "Livres"))
+            .on_click(cx.listener(|v, _, _, cx| v.browse(None, cx))),
+        cards,
+        Height::Small,
+        cx,
+    ));
     if let Some(key) = &view.library_card
         && let Some(card) = view
             .search_index

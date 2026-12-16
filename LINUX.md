@@ -46,7 +46,7 @@ missing, it checks for filename prefixes like `2-10 Finale.flac` or `03 Song.mp3
 A missing disc defaults to disc one for numbered tracks. Titles break ties.
 Selecting tracks from a single album also uses this order for playlists.
 
-In **Library → Files**, tick one or more files and choose **Add to a book**
+Open a book in **Library**, tick one or more files and choose **Add to a book**
 or **Create new book** above the list. The move replaces each file’s previous
 membership, including automatic podcast or album grouping. New books appear
 under `assets/Books/` when library encryption is off.
@@ -259,7 +259,7 @@ Right-click a book in **Books** and choose **Change author**. Clear the field
 to restore the imported author. This changes the local display and search
 without changing the source artist, podcast identity or Yoto playlist.
 
-Right-click a file in **Files** or inside a book and choose **Rename file**.
+Right-click a file inside a book and choose **Rename file**.
 Enter a title without the extension. Spool manages its own filenames and
 leaves the original source file alone.
 

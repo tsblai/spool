@@ -38,6 +38,7 @@ pub struct AppView {
     pub snapshot: Arc<Snapshot>,
     revisions: Vec<u64>,
     search_index: Arc<Vec<SearchRow>>,
+    book_count: usize,
     pub job_page: Option<Arc<Vec<Job>>>,
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
@@ -200,6 +201,7 @@ impl AppView {
             runtime,
             snapshot,
             revisions,
+            book_count: book_count(&search_index),
             search_index,
             job_page: None,
             job_offset: 0,
@@ -307,7 +309,7 @@ impl AppView {
         if self
             .library_card
             .as_ref()
-            .is_some_and(|key| !key.is_empty() && !index.iter().any(|r| r.card.key == *key))
+            .is_some_and(|key| !index.iter().any(|r| r.card.key == *key))
         {
             self.library_card = None;
             if matches!(
@@ -319,6 +321,7 @@ impl AppView {
             self.card_input = None;
         }
         self.library_rows.retain(|i| *i < index.len());
+        self.book_count = book_count(&index);
         self.search_index = index;
         self.load_media_icons(cx);
         if let Some(id) = self.selected_playlist
@@ -1386,6 +1389,14 @@ fn active_jobs(snapshot: &Snapshot) -> usize {
         })
         .count()
 }
+fn book_count(index: &[SearchRow]) -> usize {
+    index
+        .iter()
+        .map(|row| row.card.key.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
     use gpui_kit::component::{
         Icon,
@@ -1395,7 +1406,7 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
         let (family, icon) = route_style(route);
         let active = view.route == route;
         let count = match route {
-            Route::Library => view.snapshot.media.len(),
+            Route::Library => view.book_count,
             Route::Playlists => view.playlist_rows.len(),
             Route::Imports => active_jobs(&view.snapshot),
             Route::Players | Route::Account => 0,
