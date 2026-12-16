@@ -50,3 +50,86 @@ fn move_default_library() {
         "Keep me"
     );
 }
+
+#[test]
+fn m4b_preserves_metadata_chapters_and_preview() {
+    use yoto_domain::*;
+    let dir = tempfile::tempdir().unwrap();
+    let tools = yoto_infra::media::Tools::bundled().unwrap();
+    let store = yoto_infra::assets::AssetStore::new(dir.path().join("profile"), [7; 32]).unwrap();
+    let metadata = dir.path().join("book.txt");
+    let path = dir.path().join("example.M4B");
+    std::fs::write(
+        &metadata,
+        ";FFMETADATA1
+title=Mountain Trail
+artist=Test Reader
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END=1500
+title=Opening
+[CHAPTER]
+TIMEBASE=1/1000
+START=1500
+END=3000
+title=Summit
+",
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new(&tools.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=3", "-i"])
+            .arg(metadata)
+            .args([
+                "-map_metadata",
+                "1",
+                "-map_chapters",
+                "1",
+                "-c:a",
+                "aac",
+                "-f",
+                "ipod"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (book, asset, mut recipe, _) = yoto_infra::sources::import(
+        &tools,
+        &store,
+        &ImportSelection::LocalFile { path: path.clone() },
+    )
+    .unwrap();
+    assert_eq!(book.title, "Mountain Trail");
+    assert_eq!(book.author, "Test Reader");
+    assert_eq!(book.album.unwrap().name, "Mountain Trail");
+    assert_eq!(book.chapters.len(), 2);
+    assert_eq!(book.chapters[1].title, "Summit");
+    assert_eq!(book.chapters[1].start.micros(), 1_500_000);
+    assert_eq!(plan_chapters(recipe.trim, &book.chapters).len(), 2);
+    let original = store.materialize(&asset).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(original.path()).unwrap()
+    );
+    recipe.trim = TrimRange::new(
+        book.chapters[1].start,
+        book.info.duration,
+        book.info.duration,
+    )
+    .unwrap();
+    let preview = tools
+        .preview(
+            original.path(),
+            &dir.path().join("chapter.wav"),
+            recipe.trim,
+        )
+        .unwrap();
+    assert!((preview.duration.seconds() - 1.5).abs() < 0.05);
+    let encoded = tools
+        .encode(original.path(), &dir.path().join("chapter.mp3"), &recipe)
+        .unwrap();
+    assert!((encoded.duration.seconds() - 1.5).abs() < 0.1);
+}

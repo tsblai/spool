@@ -65,7 +65,8 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                     )
                     .child(theme::heading(tr!("Ajouter un fichier audio"), 17.))
                     .child(
-                        theme::meta(tr!("ou glissez-le ici · MP3, M4A, WAV…")).text_size(px(14.)),
+                        theme::meta(tr!("ou glissez-le ici · MP3, M4A, M4B, WAV…"))
+                            .text_size(px(14.)),
                     ),
             )
             .on_click(cx.listener(|v, _, _, cx| v.add_files(cx)))

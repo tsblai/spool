@@ -727,7 +727,7 @@ impl AppView {
         if audio.is_empty() {
             self.report_error(
                 Failure::Validation(
-                    tr!("Déposez des fichiers audio (MP3, M4A, WAV, FLAC, OGG…). Les autres fichiers sont ignorés.").into(),
+                    tr!("Déposez des fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…). Les autres fichiers sont ignorés.").into(),
                 ),
                 cx,
             );
@@ -748,8 +748,8 @@ impl AppView {
             // files are reported in a toast that stays until dismissed.
             self.warn(
                 trn!(
-                    "{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, WAV, FLAC, OGG…) sont importés.",
-                    "{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, WAV, FLAC, OGG…) sont importés.",
+                    "{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
+                    "{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
                     ignored.len()
                 ),
                 cx,
@@ -1103,7 +1103,7 @@ fn partition_audio(
 }
 /// Audio formats accepted by the file picker and by drag-and-drop.
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff", "aif", "wma",
+    "mp3", "m4a", "m4b", "aac", "flac", "wav", "ogg", "opus", "aiff", "aif", "wma",
 ];
 struct SearchRow {
     card: library_cards::Card,
@@ -1659,6 +1659,7 @@ mod tests {
             "c/photo.jpg",
             "d/sans-extension",
             "e/Berceuse.FlAc",
+            "f/Book.M4B",
         ]
         .into_iter()
         .map(Into::into)
@@ -1666,9 +1667,14 @@ mod tests {
         let (audio, ignored) = partition_audio(&paths);
         assert_eq!(
             audio,
-            ["a/conte.MP3", "b/chanson.m4a", "e/Berceuse.FlAc"]
-                .map(std::path::PathBuf::from)
-                .to_vec()
+            [
+                "a/conte.MP3",
+                "b/chanson.m4a",
+                "e/Berceuse.FlAc",
+                "f/Book.M4B"
+            ]
+            .map(std::path::PathBuf::from)
+            .to_vec()
         );
         assert_eq!(
             ignored,

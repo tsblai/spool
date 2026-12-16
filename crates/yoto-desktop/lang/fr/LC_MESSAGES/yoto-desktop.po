@@ -1443,8 +1443,8 @@ msgid "Ajouter un fichier audio"
 msgstr "Ajouter un fichier audio"
 
 #: src/ui/imports.rs
-msgid "ou glissez-le ici · MP3, M4A, WAV…"
-msgstr "ou glissez-le ici · MP3, M4A, WAV…"
+msgid "ou glissez-le ici · MP3, M4A, M4B, WAV…"
+msgstr "ou glissez-le ici · MP3, M4A, M4B, WAV…"
 
 #: src/ui/imports.rs src/ui/playlist_media_picker.rs
 msgid "Importer de l’audio"
@@ -1821,25 +1821,25 @@ msgstr ""
 
 #: src/ui/mod.rs
 msgid ""
-"Déposez des fichiers audio (MP3, M4A, WAV, FLAC, OGG…). Les autres fichiers "
+"Déposez des fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…). Les autres fichiers "
 "sont ignorés."
 msgstr ""
-"Déposez des fichiers audio (MP3, M4A, WAV, FLAC, OGG…). Les autres fichiers "
+"Déposez des fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…). Les autres fichiers "
 "sont ignorés."
 
 #: src/ui/mod.rs
 #, rust-format
 msgid ""
-"{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, WAV, FLAC, "
+"{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, "
 "OGG…) sont importés."
 msgid_plural ""
-"{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, WAV, FLAC, "
+"{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, "
 "OGG…) sont importés."
 msgstr[0] ""
-"{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, WAV, FLAC, "
+"{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, "
 "OGG…) sont importés."
 msgstr[1] ""
-"{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, WAV, FLAC, "
+"{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, "
 "OGG…) sont importés."
 
 #: src/ui/mod.rs

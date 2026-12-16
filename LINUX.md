@@ -42,6 +42,18 @@ with the same title and no album artist. **Other audio** holds untagged files.
 The first launch scans older local imports in the background. A file may
 appear in **Other audio** until its tags have been read.
 
+## M4B audiobooks
+
+Choose or drop an unprotected M4B file to add it to **Library → Books**.
+Spool reads the book title, artist, album and embedded chapter marks. When
+there is no album tag, the book uses its title or filename. Add the book to
+a playlist to use the chapter marks as track boundaries. Spool retains the
+original file and prepares MP3 tracks for Yoto. A single Yoto card still
+has a five-hour and 100-track limit.
+
+Internet Archive and AudioVault imports also accept M4B files. These use the
+collection title and track names supplied by the importer.
+
 ## Library storage
 
 Spool keeps the catalog, podcasts and other imported audio in one library under

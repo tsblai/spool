@@ -9,7 +9,7 @@ pub fn import(
     if !path.is_file() {
         return Err(Failure::Validation(messages::AUDIO_FILE_MISSING.into()));
     }
-    let (info, album) = tools.probe_album(path)?;
+    let (info, tags) = tools.probe_import(path)?;
     let extension = path
         .extension()
         .and_then(|s| s.to_str())
@@ -36,18 +36,21 @@ pub fn import(
         tool_version: tools.validate()?,
         part: None,
     };
-    let media = MediaItem {
+    let mut media = MediaItem {
         id,
-        title: path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
-        author: String::new(),
+        title: if tags.title.is_empty() {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into()
+        } else {
+            tags.title
+        },
+        author: tags.author,
         tags: vec![],
         original: original.id,
         info,
-        album: Some(album),
+        album: Some(tags.album),
         provenance: Provenance::LocalFile {
             name: path
                 .file_name()
@@ -59,5 +62,6 @@ pub fn import(
         icon: None,
         chapters: vec![],
     };
+    media.set_chapters(tags.chapters)?;
     Ok((media, original, recipe, waveform))
 }

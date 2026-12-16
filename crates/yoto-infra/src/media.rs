@@ -6,6 +6,12 @@ use std::{
     process::{Command, Stdio},
 };
 use yoto_domain::*;
+pub(crate) struct ImportTags {
+    pub album: AlbumMetadata,
+    pub title: String,
+    pub author: String,
+    pub chapters: Vec<MediaChapter>,
+}
 /// Loudness the prepared audio aims for: −16 LUFS, true peak −1.5 dBTP, range 11 LU.
 const LOUDNESS_TARGET: &str = "I=-16:TP=-1.5:LRA=11";
 /// What the first loudness pass measured, as FFmpeg's loudnorm filter reports it.
@@ -103,13 +109,21 @@ impl Tools {
             .into())
     }
     pub fn probe(&self, path: &Path) -> Result<AudioInfo> {
-        self.probe_album(path).map(|p| p.0)
+        self.probe_import(path).map(|p| p.0)
     }
-    pub(crate) fn probe_album(&self, path: &Path) -> Result<(AudioInfo, AlbumMetadata)> {
+    pub(crate) fn probe_import(&self, path: &Path) -> Result<(AudioInfo, ImportTags)> {
         #[derive(Deserialize)]
         struct Probe {
             streams: Vec<Stream>,
             format: Format,
+            #[serde(default)]
+            chapters: Vec<Chapter>,
+        }
+        #[derive(Deserialize)]
+        struct Chapter {
+            start_time: Option<String>,
+            #[serde(default)]
+            tags: std::collections::BTreeMap<String, String>,
         }
         #[derive(Deserialize)]
         struct Stream {
@@ -133,6 +147,7 @@ impl Tools {
             "error",
             "-show_streams",
             "-show_format",
+            "-show_chapters",
             "-of",
             "json",
         ])
@@ -171,10 +186,72 @@ impl Tools {
                 .map(|(_, v)| v.trim().to_owned())
                 .unwrap_or_default()
         };
-        let album = AlbumMetadata {
+        let mut album = AlbumMetadata {
             name: tag(&["album"]),
             artist: tag(&["album_artist", "albumartist", "album artist"]),
         };
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let book = ext.eq_ignore_ascii_case("m4b");
+        let mut title = String::new();
+        let mut author = String::new();
+        if book {
+            title = tag(&["title"]).chars().take(Rules::TITLE_MAX).collect();
+            author = tag(&["artist"]).chars().take(Rules::TITLE_MAX).collect();
+            if author.is_empty() {
+                author = album.artist.chars().take(Rules::TITLE_MAX).collect();
+            }
+            if album.name.is_empty() {
+                album.name = if title.is_empty() {
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    title.clone()
+                };
+            }
+            if album.artist.is_empty() {
+                album.artist = author.clone();
+            }
+        }
+        // Online imports use a generated .audio filename and receive their own title later.
+        let mut chapters = Vec::new();
+        if book || (ext == "audio" && matches!(stream.codec_name.as_deref(), Some("aac" | "alac")))
+        {
+            for c in p.chapters {
+                let Some(start) = c
+                    .start_time
+                    .and_then(|v| v.parse().ok())
+                    .and_then(|n| MediaTime::from_seconds(n).ok())
+                else {
+                    continue;
+                };
+                if start >= duration {
+                    continue;
+                }
+                let title = c
+                    .tags
+                    .into_iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("title"))
+                    .map(|(_, t)| t.trim().chars().take(Rules::TITLE_MAX).collect())
+                    .unwrap_or_default();
+                chapters.push(MediaChapter { start, title });
+            }
+            chapters.sort_by_key(|c| c.start);
+            chapters.dedup_by_key(|c| c.start);
+            if chapters.first().is_some_and(|c| c.start != MediaTime::ZERO) {
+                chapters.insert(
+                    0,
+                    MediaChapter {
+                        start: MediaTime::ZERO,
+                        title: String::new(),
+                    },
+                );
+            }
+        }
         Ok((
             AudioInfo {
                 duration,
@@ -196,7 +273,12 @@ impl Tools {
                     .channels
                     .ok_or_else(|| Failure::Media("No channels".into()))?,
             },
-            album,
+            ImportTags {
+                album,
+                title,
+                author,
+                chapters,
+            },
         ))
     }
     pub fn encode(&self, input: &Path, output: &Path, recipe: &MediaRecipe) -> Result<AudioInfo> {
@@ -237,6 +319,8 @@ impl Tools {
                 "-ac",
                 "2",
                 "-map_metadata",
+                "-1",
+                "-map_chapters",
                 "-1",
             ])
             .arg(output)
@@ -323,6 +407,8 @@ impl Tools {
                 "-ac",
                 "2",
                 "-map_metadata",
+                "-1",
+                "-map_chapters",
                 "-1",
                 "-fs",
                 &size_limit.to_string(),

@@ -870,8 +870,8 @@ impl Service {
                     let scan = service_for_scan.clone();
                     let _ = tokio::task::spawn_blocking(move || -> Result<()> {
                         let lease = scan.store.materialize(&scan.asset(item.original)?)?;
-                        let (_, album) = scan.tools.probe_album(lease.path())?;
-                        scan.db.set_album(item.id, &album)
+                        let (_, tags) = scan.tools.probe_import(lease.path())?;
+                        scan.db.set_album(item.id, &tags.album)
                     })
                     .await;
                 }
