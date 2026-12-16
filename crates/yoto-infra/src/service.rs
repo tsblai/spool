@@ -879,15 +879,14 @@ impl Service {
                 else {
                     return;
                 };
-                for item in items
-                    .into_iter()
-                    .filter(|m| m.album.is_none() && !m.podcast())
-                {
+                for item in items.into_iter().filter(|m| {
+                    !m.podcast() && m.album.as_ref().is_none_or(|a| a.position.is_none())
+                }) {
                     let scan = service_for_scan.clone();
                     let _ = tokio::task::spawn_blocking(move || -> Result<()> {
                         let lease = scan.store.materialize(&scan.asset(item.original)?)?;
                         let (_, tags) = scan.tools.probe_import(lease.path())?;
-                        scan.db.set_album(item.id, &tags.album)
+                        scan.db.set_album(item.id, item.original, &tags.album)
                     })
                     .await;
                 }

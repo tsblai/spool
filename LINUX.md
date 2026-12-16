@@ -30,6 +30,16 @@ manifest and integrity checks.
 
 ## Library cards
 
+Drop files or folders anywhere in Spool. The scanner includes nested disc
+folders, ignores non-audio files and symbolic links, and queues each path
+only once per drop. The active library’s managed assets are excluded.
+
+Albums open in **Disc & track** order. Spool reads numeric tags such as
+`02/03` and `10/12`, as well as vinyl sides like `B2`. When track tags are
+missing, it checks for filename prefixes like `2-10 Finale.flac` or `03 Song.mp3`.
+A missing disc defaults to disc one for numbered tracks. Titles break ties.
+Selecting tracks from a single album also uses this order for playlists.
+
 In **Library → Files**, tick one or more files and choose **Add to a book**
 or **Create new book** above the list. The move replaces each file’s previous
 membership, including automatic podcast or album grouping. New books appear
@@ -51,7 +61,7 @@ appear in **Other audio** until its tags have been read.
 ## Sync a book to Yoto
 
 Sign in, open **Library → Books**, choose a book and click **Sync to Yoto**.
-This queues the full book in import order, including files hidden by search.
+This queues the full book, including files hidden by search. Albums use disc and track order. Other books keep their import order.
 Spool uses each file’s latest finished cut or the original. Check **Imports**
 for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
 

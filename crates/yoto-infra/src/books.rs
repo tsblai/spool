@@ -107,6 +107,7 @@ impl Service {
                 }
                 m.album
                     .get_or_insert_with(|| AlbumMetadata {
+                        position: None,
                         name: String::new(),
                         artist: String::new(),
                     })

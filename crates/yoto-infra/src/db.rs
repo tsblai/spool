@@ -88,9 +88,22 @@ impl Database {
         self.changed_tables(&[Table::Media, Table::Asset, Table::Recipe]);
         Ok(())
     }
-    pub(crate) fn set_album(&self, id: MediaId, album: &AlbumMetadata) -> Result<()> {
+    pub(crate) fn set_album(
+        &self,
+        id: MediaId,
+        original: AssetId,
+        album: &AlbumMetadata,
+    ) -> Result<()> {
         let json = serde_json::to_string(album).map_err(storage)?;
-        self.lock()?.execute("UPDATE media_items SET payload=json_set(payload,'$.value.album',json(?2)) WHERE id=?1 AND json_extract(payload,'$.value.album') IS NULL",params![id.to_string(),json]).map_err(storage)?;
+        // A legacy album may already have a manually assigned name. Only fill
+        // missing position data, and never apply a scan to a replaced recording.
+        self.lock()?.execute(
+            "UPDATE media_items SET payload=CASE
+             WHEN json_extract(payload,'$.value.album') IS NULL THEN json_set(payload,'$.value.album',json(?2))
+             ELSE json_set(payload,'$.value.album.position',json_extract(?2,'$.position')) END
+             WHERE id=?1 AND json_extract(payload,'$.value.original')=?3
+             AND json_extract(payload,'$.value.album.position') IS NULL",
+            params![id.to_string(),json,original.to_string()]).map_err(storage)?;
         self.changed_tables(&[Table::Media]);
         Ok(())
     }

@@ -300,6 +300,9 @@ impl AppView {
             .is_some_and(|key| !key.is_empty() && !index.iter().any(|r| r.card.key == *key))
         {
             self.library_card = None;
+            if self.sort == CatalogueSort::DiscTrack {
+                self.sort = CatalogueSort::Title;
+            }
             self.card_input = None;
         }
         self.library_rows.retain(|i| *i < index.len());
@@ -346,6 +349,11 @@ impl AppView {
                         .filter(|row| row.search.contains(&query))
                         .collect::<Vec<_>>();
                     rows.sort_by(|a, b| match sort {
+                        CatalogueSort::DiscTrack => a
+                            .position
+                            .order()
+                            .cmp(&b.position.order())
+                            .then_with(|| a.title.cmp(&b.title)),
                         CatalogueSort::Title => a.title.cmp(&b.title),
                         CatalogueSort::Author => a.author.cmp(&b.author),
                         CatalogueSort::Duration => a.duration.cmp(&b.duration),
@@ -740,7 +748,35 @@ impl AppView {
     /// Files dropped anywhere on the window: keep the audio, explain the rest, and show
     /// the import queue so the parent sees something happen.
     pub fn import_dropped(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
-        let (audio, ignored) = partition_audio(paths);
+        let paths = paths.to_vec();
+        let assets = self.service.profile().join("assets");
+        self.status = "Looking for audio files…".into();
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let (audio, ignored, unreadable) = cx
+                .background_executor()
+                .spawn(async move { expand_drop(&paths, &assets) })
+                .await;
+            let _ = weak.update(cx, |v, cx| {
+                v.status.clear();
+                v.queue_drop(audio, ignored, unreadable, cx);
+            });
+        })
+        .detach();
+    }
+    fn queue_drop(
+        &mut self,
+        audio: Vec<std::path::PathBuf>,
+        ignored: usize,
+        unreadable: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if unreadable > 0 {
+            self.warn(
+                format!("Could not read {unreadable} dropped files or folders."),
+                cx,
+            );
+        }
         if audio.is_empty() {
             self.report_error(
                 Failure::Validation(
@@ -760,14 +796,14 @@ impl AppView {
             ),
             cx,
         );
-        if !ignored.is_empty() {
+        if ignored > 0 {
             // The import's own completion text replaces the status line, so the skipped
             // files are reported in a toast that stays until dismissed.
             self.warn(
                 trn!(
                     "{count} fichier ignoré : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
                     "{count} fichiers ignorés : seuls les fichiers audio (MP3, M4A, M4B, WAV, FLAC, OGG…) sont importés.",
-                    ignored.len()
+                    ignored
                 ),
                 cx,
             );
@@ -1108,6 +1144,46 @@ fn joined<T>(
 ) -> yoto_domain::Result<T> {
     result.unwrap_or_else(|error| Err(Failure::Storage(error.to_string())))
 }
+/// Walk folders off the UI thread. Never descend into links or reimport
+/// Spool's own managed audio, waveforms and prepared Yoto tracks.
+fn expand_drop(
+    paths: &[std::path::PathBuf],
+    assets: &std::path::Path,
+) -> (Vec<std::path::PathBuf>, usize, usize) {
+    use std::fs;
+    let mut stack: Vec<_> = paths.iter().rev().cloned().collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut files = vec![];
+    let mut unreadable = 0;
+    while let Some(path) = stack.pop() {
+        if path.starts_with(assets) || !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            unreadable += 1;
+            continue;
+        };
+        if meta.is_file() {
+            files.push(path);
+        } else if meta.is_dir() {
+            let Ok(dir) = fs::read_dir(&path) else {
+                unreadable += 1;
+                continue;
+            };
+            let mut children = vec![];
+            for entry in dir {
+                match entry {
+                    Ok(e) => children.push(e.path()),
+                    Err(_) => unreadable += 1,
+                }
+            }
+            children.sort();
+            stack.extend(children.into_iter().rev());
+        }
+    }
+    let (audio, ignored) = partition_audio(&files);
+    (audio, ignored.len(), unreadable)
+}
 /// Dropped files split into audio to import and the rest, by extension, ignoring case.
 fn partition_audio(
     paths: &[std::path::PathBuf],
@@ -1124,6 +1200,7 @@ pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
 ];
 struct SearchRow {
     card: library_cards::Card,
+    position: AlbumPosition,
     index: usize,
     title: String,
     author: String,
@@ -1149,6 +1226,7 @@ impl PreparedSnapshot {
                 .map(|(index, m)| {
                     let card = library_cards::Card::new(m, &snapshot.library_names);
                     SearchRow {
+                        position: m.album_position(),
                         index,
                         title: m.title.to_lowercase(),
                         author: m.author.to_lowercase(),
@@ -1701,5 +1779,30 @@ mod tests {
                 .map(std::path::PathBuf::from)
                 .to_vec()
         );
+    }
+    #[core::prelude::v1::test]
+    fn drops_expand_nested_discs_without_duplicates_or_link_loops() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Album");
+        let assets = album.join("assets");
+        for dir in ["CD 2", "CD 1", "assets"] {
+            std::fs::create_dir_all(album.join(dir)).unwrap();
+        }
+        for file in ["CD 1/b.FLAC", "CD 2/a.mp3", "cover.jpg", "assets/copy.mp3"] {
+            std::fs::write(album.join(file), []).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&album, album.join("CD 1/loop")).unwrap();
+        let (files, ignored, failed) = expand_drop(
+            &[
+                album.clone(),
+                album.join("CD 2"),
+                album.join("CD 1/b.FLAC"),
+                album.join("missing"),
+            ],
+            &assets,
+        );
+        assert_eq!(files, [album.join("CD 1/b.FLAC"), album.join("CD 2/a.mp3")]);
+        assert_eq!((ignored, failed), (1, 1));
     }
 }

@@ -48,7 +48,13 @@ impl Card {
 }
 impl AppView {
     fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if key.as_deref().is_some_and(|k| k.starts_with("album:")) {
+            self.sort = CatalogueSort::DiscTrack;
+        } else if self.sort == CatalogueSort::DiscTrack {
+            self.sort = CatalogueSort::Title;
+        }
         self.library_card = key;
+        self.filter_library(cx);
         self.card_input = None;
         if let Some(id) = self.selected_media.take() {
             if let Some(panel) = self.trims.get(&id) {
@@ -238,10 +244,16 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                 v.navigate(Route::Account, cx);
                                 return;
                             };
-                            // Use the complete book in import order, independent of search and visible rows.
+                            // Sync the entire book independently of search or temporary view sorting.
                             let mut media = vec![];
-                            for r in v.search_index.iter().filter(|r| r.card.key == sync_key) {
-                                let item = &v.snapshot.media[r.index];
+                            let mut items: Vec<_> = v
+                                .search_index
+                                .iter()
+                                .filter(|r| r.card.key == sync_key)
+                                .map(|r| &v.snapshot.media[r.index])
+                                .collect();
+                            library::order_album(&mut items);
+                            for item in items {
                                 let Some(recipe) = library::default_recipe(&v.snapshot, item)
                                 else {
                                     v.warn("Wait for all files to finish importing.".into(), cx);

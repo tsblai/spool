@@ -1378,7 +1378,7 @@ msgid "Ajouter un fichier audio"
 msgstr ""
 
 #: src/ui/imports.rs
-msgid "ou glissez-le ici · MP3, M4A, M4B, WAV…"
+msgid "ou déposez des fichiers ou dossiers ici"
 msgstr ""
 
 #: src/ui/imports.rs src/ui/playlist_media_picker.rs

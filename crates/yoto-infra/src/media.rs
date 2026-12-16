@@ -6,6 +6,39 @@ use std::{
     process::{Command, Stdio},
 };
 use yoto_domain::*;
+fn album_position(disc: &str, track: &str) -> AlbumPosition {
+    fn number(s: &str) -> Option<u32> {
+        s.trim().parse().ok().filter(|&n| n > 0)
+    }
+    fn first(s: &str) -> &str {
+        s.split('/')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+    }
+    let mut disc = number(first(disc));
+    let mut track = first(track);
+    if let Some((d, t)) = track.split_once('-')
+        && let Some(d) = number(d)
+    {
+        disc = disc.or(Some(d));
+        track = t;
+    }
+    let side = track
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_uppercase());
+    let track = number(if side.is_some() { &track[1..] } else { track });
+    AlbumPosition {
+        disc,
+        side: side.filter(|_| track.is_some()),
+        track,
+    }
+}
+
 pub(crate) struct ImportTags {
     pub album: AlbumMetadata,
     pub title: String,
@@ -187,6 +220,25 @@ impl Tools {
                 .unwrap_or_default()
         };
         let mut album = AlbumMetadata {
+            position: Some(album_position(
+                &tag(&[
+                    "disc",
+                    "disk",
+                    "discnumber",
+                    "disknumber",
+                    "disc number",
+                    "disk number",
+                    "part_number",
+                    "TPOS",
+                ]),
+                &tag(&[
+                    "track",
+                    "tracknumber",
+                    "track number",
+                    "track_number",
+                    "TRCK",
+                ]),
+            )),
             name: tag(&["album"]),
             artist: tag(&["album_artist", "albumartist", "album artist"]),
         };
@@ -815,4 +867,22 @@ mod icon_cover_tests {
             source
         );
     }
+}
+
+#[test]
+fn album_numbers_are_numeric_and_support_totals_and_sides() {
+    let mut positions = [
+        ("2", "1"),
+        ("", "10/12"),
+        ("1/2", "02"),
+        ("", "1-1"),
+        ("", "bad"),
+    ]
+    .map(|(d, t)| album_position(d, t));
+    positions.sort_by_key(|p| p.order());
+    assert_eq!(
+        positions.map(|p| p.label().unwrap_or_default()),
+        ["1-1", "1-2", "1-10", "2-1", ""]
+    );
+    assert!(album_position("", "A10").order() < album_position("", "B2").order());
 }

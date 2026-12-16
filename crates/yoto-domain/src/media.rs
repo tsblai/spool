@@ -37,6 +37,9 @@ pub struct Asset {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AlbumMetadata {
+    /// None means an older recording has not been probed for track order yet.
+    #[serde(default)]
+    pub position: Option<AlbumPosition>,
     pub name: String,
     pub artist: String,
 }
@@ -82,7 +85,55 @@ pub struct MediaChapter {
     #[serde(default)]
     pub title: String,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AlbumPosition {
+    pub disc: Option<u32>,
+    pub side: Option<char>,
+    pub track: Option<u32>,
+}
+impl AlbumPosition {
+    pub fn order(self) -> (u32, Option<char>, u32) {
+        let disc = self
+            .disc
+            .unwrap_or(if self.track.is_some() { 1 } else { u32::MAX });
+        (disc, self.side, self.track.unwrap_or(u32::MAX))
+    }
+    pub fn label(self) -> Option<String> {
+        let track = self.track?;
+        Some(match (self.disc, self.side) {
+            (Some(d), Some(side)) => format!("{d}-{side}{track}"),
+            (None, Some(side)) => format!("{side}{track}"),
+            (disc, None) => format!("{}-{track}", disc.unwrap_or(1)),
+        })
+    }
+}
 impl MediaItem {
+    pub fn album_position(&self) -> AlbumPosition {
+        let mut pos = self
+            .album
+            .as_ref()
+            .and_then(|a| a.position)
+            .unwrap_or_default();
+        // Use the original filename, never a temporary lease or a renamed display title.
+        if pos.track.is_none() && self.library_group().0 == "album" {
+            let Provenance::LocalFile { name } = &self.provenance;
+            let prefix = name
+                .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_'))
+                .next()
+                .unwrap_or_default();
+            let (disc, track) = prefix
+                .split_once('-')
+                .map_or((None, prefix), |(d, t)| (Some(d), t));
+            let number = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0 && *n <= 999);
+            if let Some(t) = number(track)
+                && disc.is_none_or(|d| number(d).is_some())
+            {
+                pos.disc = pos.disc.or_else(|| disc.and_then(number));
+                pos.track = Some(t);
+            }
+        }
+        pos
+    }
     pub fn library_group(&self) -> (&'static str, &str, &str, &'static str) {
         if let Some(book) = &self.book {
             let (kind, category) = match book.key.split(':').next() {
@@ -428,6 +479,7 @@ pub enum ReferencePolicy {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CatalogueSort {
+    DiscTrack,
     Title,
     Author,
     Duration,

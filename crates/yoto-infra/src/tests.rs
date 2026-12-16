@@ -2250,7 +2250,11 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
                     "-metadata",
                     "album=Midnight Radio",
                     "-metadata",
-                    "album_artist=The Satellites"
+                    "album_artist=The Satellites",
+                    "-metadata",
+                    "disc=02/03",
+                    "-metadata",
+                    "track=10/12"
                 ])
                 .arg(&path)
                 .status()
@@ -2266,8 +2270,11 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
         let album = m.album.as_ref().unwrap();
         assert_eq!(album.name, "Midnight Radio");
         assert_eq!(album.artist, "The Satellites");
+        assert_eq!(m.album_position().label().as_deref(), Some("2-10"));
         if i == 0 {
             m.album = None;
+        } else {
+            m.album.as_mut().unwrap().position = None;
         }
         service
             .db
@@ -2290,7 +2297,7 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
             .unwrap()
             .media
             .iter()
-            .any(|m| m.album.is_none())
+            .any(|m| m.album.as_ref().is_none_or(|a| a.position.is_none()))
         {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -2309,6 +2316,11 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
     drop(service);
     let service = Service::isolated(profile.clone(), tools(), [41; 32]).unwrap();
     let snap = service.snapshot().unwrap();
+    assert!(
+        snap.media
+            .iter()
+            .all(|m| m.album_position().label().as_deref() == Some("2-10"))
+    );
     assert_eq!(snap.library_names["album:test"], "Night music");
     assert!(
         snap.media

@@ -23,7 +23,12 @@ pub fn source_label(media: &MediaItem) -> &'static str {
 }
 /// Duration, then the author when known, otherwise the source.
 fn media_meta(media: &MediaItem) -> String {
-    let duration = duration_text(media.info.duration.seconds());
+    let mut duration = duration_text(media.info.duration.seconds());
+    if media.library_group().0 == "album"
+        && let Some(position) = media.album_position().label()
+    {
+        duration = format!("{position} · {duration}");
+    }
     if media.author.trim().is_empty() {
         format!("{duration} · {}", source_label(media))
     } else {
@@ -56,6 +61,20 @@ pub(super) fn default_recipe(snapshot: &Snapshot, media: &MediaItem) -> Option<R
         .copied()
 }
 
+/// Preserve import order for podcasts, other books and mixed selections.
+pub(super) fn order_album(items: &mut [&MediaItem]) {
+    let Some(first) = items.first() else {
+        return;
+    };
+    if first.library_group().0 != "album" {
+        return;
+    }
+    let key = first.library_key();
+    if items.iter().all(|m| m.library_key() == key) {
+        items.sort_by_cached_key(|m| (m.album_position().order(), m.title.to_lowercase()));
+    }
+}
+
 /// Capture the complete selection before opening a destination picker. Filtering the
 /// library only changes what is visible; it must not remove ticked media from a batch.
 fn selected_batch(
@@ -64,7 +83,7 @@ fn selected_batch(
     open: Option<MediaId>,
     chosen_recipe: impl Fn(MediaId) -> Option<RecipeId>,
 ) -> Vec<(MediaId, RecipeId)> {
-    snapshot
+    let mut items: Vec<_> = snapshot
         .media
         .iter()
         .filter(|media| {
@@ -74,6 +93,10 @@ fn selected_batch(
                 selected.contains(&media.id)
             }
         })
+        .collect();
+    order_album(&mut items);
+    items
+        .into_iter()
         .filter_map(|media| {
             chosen_recipe(media.id)
                 .or_else(|| default_recipe(snapshot, media))
@@ -316,6 +339,13 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
 
 fn sort_label(sort: CatalogueSort) -> &'static str {
     match sort {
+        CatalogueSort::DiscTrack => {
+            if crate::i18n::language() == crate::i18n::Language::French {
+                "Disque et piste"
+            } else {
+                "Disc & track"
+            }
+        }
         CatalogueSort::Title => tr!("Titre"),
         CatalogueSort::Author => tr!("Auteur"),
         CatalogueSort::Duration => tr!("Durée"),
@@ -324,12 +354,19 @@ fn sort_label(sort: CatalogueSort) -> &'static str {
 }
 fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     let current = view.sort;
+    let album = view
+        .library_card
+        .as_deref()
+        .is_some_and(|k| k.starts_with("album:"));
     let sorts = [
+        CatalogueSort::DiscTrack,
         CatalogueSort::Title,
         CatalogueSort::RecentlyImported,
         CatalogueSort::Duration,
         CatalogueSort::Author,
     ]
+    .into_iter()
+    .filter(move |sort| album || *sort != CatalogueSort::DiscTrack)
     .map(|sort| {
         theme::segment(
             Button::new(element_id("sort-library", sort_label(sort)))
@@ -540,6 +577,7 @@ mod tests {
         let mut names = std::collections::BTreeMap::new();
         let other = Card::new(&m, &names).key;
         m.album = Some(AlbumMetadata {
+            position: None,
             name: "Greatest Hits".into(),
             artist: "A".into(),
         });
@@ -587,6 +625,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn album_selection_and_sync_use_disc_then_track() {
+        let media =
+            [(2, 1, "A"), (1, 10, "B"), (1, 2, "C"), (1, 1, "D")].map(|(disc, track, title)| {
+                let mut m = audio();
+                m.title = title.into();
+                m.album = Some(AlbumMetadata {
+                    name: "Album".into(),
+                    artist: "".into(),
+                    position: Some(AlbumPosition {
+                        disc: Some(disc),
+                        track: Some(track),
+                        side: None,
+                    }),
+                });
+                m
+            });
+        let mut fallback = media[0].clone();
+        fallback.album.as_mut().unwrap().position = None;
+        fallback.provenance = Provenance::LocalFile {
+            name: "02-11 Finale.flac".into(),
+        };
+        assert_eq!(fallback.album_position().label().as_deref(), Some("2-11"));
+        let expected = [3, 2, 1, 0].map(|i| media[i].id);
+        let selected = expected.into_iter().collect();
+        let snapshot = Snapshot {
+            media: media.into(),
+            ..Default::default()
+        };
+        let batch = selected_batch(&snapshot, &selected, None, |_| None);
+        assert_eq!(
+            batch.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            expected
+        );
+    }
     #[test]
     fn a_batch_includes_hidden_selected_media_and_keeps_the_panels_chosen_versions() {
         let a = audio();
