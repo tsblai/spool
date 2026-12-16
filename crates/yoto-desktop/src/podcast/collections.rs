@@ -263,7 +263,12 @@ pub async fn run(
             !stop.load(Ordering::Relaxed),
             "Stopped. Completed files remain in Library."
         );
-        progress.send_replace(format!("{} / {total} · {}", i + 1, t.title));
+        let stage = if prefix == "archive" {
+            "Downloading"
+        } else {
+            "Importing"
+        };
+        progress.send_replace(format!("{stage} {} / {total} · {}", i + 1, t.title));
         let result: Result<MediaItem> = async {
             let key = format!(
                 "{prefix}-{:x}",

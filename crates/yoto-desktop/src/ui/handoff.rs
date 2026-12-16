@@ -180,7 +180,7 @@ impl AppView {
         Some(card)
     }
 
-    fn handoff(
+    pub(super) fn handoff(
         &mut self,
         from: Option<DeviceId>,
         to: Option<DeviceId>,
@@ -200,6 +200,7 @@ impl AppView {
             (None, point)
         } else {
             let Some((id, point)) = self.local_point(cx) else {
+                self.warn("Sync this book to Yoto before moving playback.".into(), cx);
                 return;
             };
             (Some(id), point)
@@ -232,6 +233,9 @@ impl AppView {
             None
         };
         self.handoff_busy = true;
+        if self.live_monitor.is_none() {
+            self.monitor_players(cx);
+        }
         self.handoff_note = "Waiting for playback on the destination…".into();
         cx.notify();
         let rt = self.runtime.clone();
@@ -316,6 +320,9 @@ impl AppView {
                     v.handoff_note =
                         "Playback unconfirmed. Check both devices. The source was left alone."
                             .into();
+                    if v.route != Route::Players {
+                        v.warn(v.handoff_note.clone(), cx);
+                    }
                     return;
                 }
                 v.handoff_note = "Playback started on the destination.".into();

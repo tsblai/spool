@@ -1,7 +1,22 @@
 //! The local player follows the playing book even while another view is open.
 use super::*;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::Slider;
 use theme::Look;
+
+fn skip_icon(forward: bool) -> Arc<Image> {
+    static ICONS: std::sync::LazyLock<[Arc<Image>; 2]> = std::sync::LazyLock::new(|| {
+        ["translate(28 0) scale(-1 1)","translate(0 0)"].map(|transform|{
+            let svg=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
+            <g fill="none" stroke="#{:06x}" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9">
+            <path transform="{transform}" d="M23 11A10.5 10.5 0 1 1 14 5H17M13 1L17 5L13 9"/>
+            <path stroke-width="1.55" d="M9 14L11 12.5V19.5M19 12.5H15L14.8 15.6C20.6 14 20.3 21.9 14.5 19"/>
+            </g></svg>"##,theme::INK);
+            Arc::new(Image::from_bytes(ImageFormat::Svg,svg.into_bytes()))
+        })
+    });
+    ICONS[usize::from(forward)].clone()
+}
 
 pub(super) struct NowPlaying {
     pub(super) id: MediaId,
@@ -88,7 +103,7 @@ impl AppView {
             .items_center()
             .gap(px(5.))
             .px(px(12.))
-            .bg(theme::c(theme::SURFACE))
+            .bg(theme::c(theme::SAND))
             .child(self.media_icon_tile(id, p.media.icon.as_ref(), 34., 9., cx))
             .child(
                 div()
@@ -130,7 +145,7 @@ impl AppView {
             let target = panel.clone();
             theme::round(
                 Button::new(name)
-                    .label(name)
+                    .child(img(skip_icon(delta > 0.)).size(px(26.)))
                     .tooltip(tip)
                     .accessibility_label(tip)
                     .on_click(move |_, _, cx| {
@@ -160,19 +175,18 @@ impl AppView {
             busy,
             cx,
         );
-        if self.snapshot.active_account.is_some() {
-            bar = bar.child(theme::round(
-                Button::new("handoff")
-                    .icon(IconName::Speaker)
-                    .tooltip("Hand off playback to Yoto")
-                    .accessibility_label("Hand off playback to Yoto")
-                    .on_click(cx.listener(|v, _, _, cx| v.navigate(Route::Players, cx))),
-                Look::Ghost,
-                30.,
-                busy,
-                cx,
-            ));
-        }
+        let target = panel.clone();
+        let stop = theme::round(
+            Button::new("stop-local")
+                .icon(IconName::Square)
+                .tooltip("Stop")
+                .accessibility_label("Stop")
+                .on_click(move |_, _, cx| target.update(cx, |p, cx| p.stop(cx))),
+            Look::Soft(&theme::PEACH),
+            30.,
+            false,
+            cx,
+        );
         bar = bar
             .child(step(
                 "previous-track",
@@ -180,31 +194,65 @@ impl AppView {
                 IconName::ChevronLeft,
                 -1,
             ))
-            .child(skip("−15", "Back 15 seconds", -15.))
+            .child(skip("skip-back", "Back 15 seconds", -15.))
             .child(toggle)
-            .child(skip("+15", "Forward 15 seconds", 15.))
+            .child(stop)
+            .child(skip("skip-forward", "Forward 15 seconds", 15.))
             .child(step("next-track", "Next track", IconName::ChevronRight, 1));
-        let target = panel.clone();
-        Some(
-            bar.child(
-                div()
-                    .w(px(106.))
-                    .flex_shrink_0()
-                    .child(Slider::new(&p.cursor).bg(theme::c(theme::MINT.accent))),
-            )
-            .child(theme::round(
-                Button::new("stop-local")
-                    .icon(IconName::Square)
-                    .tooltip("Stop")
-                    .accessibility_label("Stop")
-                    .on_click(move |_, _, cx| target.update(cx, |p, cx| p.stop(cx))),
-                Look::Soft(&theme::PEACH),
-                30.,
-                false,
+        bar = bar.child(
+            div()
+                .w(px(95.))
+                .flex_shrink_0()
+                .child(Slider::new(&p.cursor).bg(theme::c(theme::MINT.accent))),
+        );
+        if self.snapshot.active_account.is_some() {
+            let owner = cx.entity().downgrade();
+            let devices = self.snapshot.devices.clone();
+            let picker = theme::round(
+                Button::new("handoff")
+                    .icon(IconName::Speaker)
+                    .tooltip("Choose a player")
+                    .accessibility_label("Choose a player")
+                    .loading(self.handoff_busy),
+                Look::Ghost,
+                32.,
+                busy || self.handoff_busy,
                 cx,
-            ))
-            .into_any_element(),
-        )
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                menu = menu.item(
+                    PopupMenuItem::new("This computer")
+                        .checked(true)
+                        .disabled(true),
+                );
+                for device in &devices {
+                    let owner = owner.clone();
+                    let dest = device.id.clone();
+                    let label = if device.online {
+                        device.name.clone()
+                    } else {
+                        format!("{} · Offline", device.name)
+                    };
+                    menu = menu.item(PopupMenuItem::new(label).disabled(!device.online).on_click(
+                        move |_, window, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                if v.local_player.as_ref().is_some_and(|p| p.id == id) {
+                                    v.handoff(None, Some(dest.clone()), window, cx);
+                                }
+                            });
+                        },
+                    ));
+                }
+                let owner = owner.clone();
+                menu.item(
+                    PopupMenuItem::new("Refresh players").on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |v, cx| v.refresh_players(cx));
+                    }),
+                )
+            });
+            bar = bar.child(picker);
+        }
+        Some(bar.into_any_element())
     }
 }
 
@@ -222,4 +270,16 @@ mod tests {
         assert_eq!(neighbor(&queue, last, 1), None);
         assert_eq!(neighbor(&queue, MediaId::new(), 1), None);
     }
+}
+
+#[core::prelude::v1::test]
+fn skip_arrows_render_in_opposite_directions() {
+    let render = |forward| {
+        skip_icon(forward)
+            .to_image_data(SvgRenderer::new(Arc::new(())))
+            .unwrap()
+    };
+    let back = render(false);
+    let next = render(true);
+    assert_ne!(back.as_bytes(0).unwrap(), next.as_bytes(0).unwrap());
 }

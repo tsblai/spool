@@ -852,7 +852,11 @@ pub async fn run(
             progress.send_replace("Connecting to MinusPod…".into());
             processor = Some(minuspod::MinusPod::connect().await?);
         }
-        let stage = if strip_ads { "MinusPod · " } else { "" };
+        let stage = if strip_ads {
+            "MinusPod · "
+        } else {
+            "Downloading "
+        };
         progress.send_replace(format!("{stage}{} / {total} · {}", i + 1, e.title));
         match episode(
             &service,

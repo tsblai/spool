@@ -50,6 +50,7 @@ pub struct AppView {
     vault_title: Entity<InputState>,
     servers: servers::Panel,
     audiobooks: BTreeMap<std::path::PathBuf, String>,
+    active_audiobooks: std::collections::BTreeSet<std::path::PathBuf>,
     radio: radio::Panel,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
@@ -231,6 +232,7 @@ impl AppView {
             job_page: None,
             job_offset: 0,
             audiobooks: BTreeMap::new(),
+            active_audiobooks: Default::default(),
             servers: servers::Panel::new(window, cx),
             radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
@@ -902,6 +904,9 @@ impl AppView {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
+        if !self.active_audiobooks.insert(path.clone()) {
+            return;
+        }
         self.audiobooks.insert(
             path.clone(),
             if resume {
@@ -931,6 +936,7 @@ impl AppView {
                 Err(_) => format!("{label} · conversion interrupted"),
             };
             let _ = weak.update(cx, |view, cx| {
+                view.active_audiobooks.remove(&path);
                 view.audiobooks.insert(path, msg);
                 cx.notify();
             });
@@ -1396,6 +1402,7 @@ impl Render for AppView {
             Route::Account => account::render(self, cx),
         };
         let nav = sidebar(self, cx);
+        let activity = self.transfer_status();
         let frame = div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1468,7 +1475,7 @@ impl Render for AppView {
                     .py(px(3.))
                     .border_t_2()
                     .border_color(theme::c(theme::DIVIDER))
-                    .child(
+                    .children((activity.is_none() || self.error.is_some()).then(|| {
                         div()
                             .flex_1()
                             .min_w_0()
@@ -1480,8 +1487,31 @@ impl Render for AppView {
                                 theme::MUTED
                             }))
                             .truncate()
-                            .child(self.status.clone()),
-                    )
+                            .child(self.status.clone())
+                    }))
+                    .children(activity.map(|(label, more)| {
+                        div()
+                            .id("transfer-status")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::c(theme::SKY.ink))
+                            .child(theme::dot(theme::SKY.accent))
+                            .child(div().min_w_0().truncate().child(label))
+                            .children(
+                                (more > 0)
+                                    .then(|| div().flex_shrink_0().child(format!("+{more} more"))),
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.navigate(Route::Imports, cx);
+                                v.load_job_page(0, cx);
+                            }))
+                    }))
                     .child(updates_control(self, cx)),
             )
     }

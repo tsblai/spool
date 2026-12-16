@@ -1290,3 +1290,69 @@ impl AppView {
             .child(checkbox).child(actions)
     }
 }
+
+impl AppView {
+    /// The footer follows the live snapshot, independent of the Imports history page.
+    pub(super) fn transfer_status(&self) -> Option<(String, usize)> {
+        let mut activity = Vec::new();
+        if self.podcast_stop.is_some() {
+            activity.push(self.podcast_status.clone());
+        }
+        for job in &self.snapshot.jobs {
+            let JobState::Running { phase } = &job.state else {
+                continue;
+            };
+            if let JobRequest::Publish { snapshot, .. } = &job.request {
+                activity.push(format!("{} · {}", phase_text(phase), snapshot.title));
+            }
+        }
+        activity.extend(
+            self.active_audiobooks
+                .iter()
+                .filter_map(|p| self.audiobooks.get(p).cloned()),
+        );
+        for job in &self.snapshot.jobs {
+            if let JobState::Running { phase } = &job.state
+                && !matches!(job.request, JobRequest::Publish { .. })
+            {
+                activity.push(format!(
+                    "{} · {}",
+                    phase_text(phase),
+                    job_title(job, &self.snapshot)
+                ));
+            }
+        }
+        summarize_activity(activity)
+    }
+}
+
+fn summarize_activity(mut items: Vec<String>) -> Option<(String, usize)> {
+    items.retain(|s| !s.trim().is_empty());
+    if items.is_empty() {
+        return None;
+    }
+    let more = items.len().saturating_sub(2);
+    items.truncate(2);
+    Some((items.join("   •   "), more))
+}
+
+#[cfg(test)]
+mod footer_tests {
+    use super::summarize_activity;
+    #[test]
+    fn idle_and_parallel_activity() {
+        assert_eq!(summarize_activity(vec!["".into()]), None);
+        assert_eq!(
+            summarize_activity(vec!["Downloading 2/8".into()]),
+            Some(("Downloading 2/8".into(), 0))
+        );
+        assert_eq!(
+            summarize_activity(vec![
+                "Uploading".into(),
+                "Downloading".into(),
+                "Encoding".into()
+            ]),
+            Some(("Uploading   •   Downloading".into(), 1))
+        );
+    }
+}
