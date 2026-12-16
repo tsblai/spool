@@ -1044,7 +1044,8 @@ impl AppView {
             );
             return;
         }
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml"));
+        let field =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Apple Podcasts or RSS URL"));
         let owner = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let mut actions = div().flex().gap(px(8.));
@@ -1066,7 +1067,7 @@ impl AppView {
                     button, theme::Look::Primary, theme::Height::Medium, false, cx,
                 ));
             }
-            let help = "Paste the original RSS URL and choose episode order. Spool will verify the feed and remember these settings.";
+            let help = "Paste an Apple Podcasts link or the original RSS URL and choose episode order. Spool will verify the feed and remember these settings.";
             dialog.title("Link podcast for rescans").w(px(480.)).child(
                 div().flex().flex_col().gap(px(12.))
                     .child(theme::note(help))
@@ -1097,7 +1098,7 @@ impl AppView {
         self.podcast_status = if online.is_some() {
             "Reading audio collection…"
         } else {
-            "Reading RSS…"
+            "Looking up podcast…"
         }
         .into();
         let (tx, mut rx) = tokio::sync::watch::channel(String::new());
@@ -1192,7 +1193,7 @@ impl AppView {
             }));
         theme::inset().flex().flex_col().gap(px(10.))
             .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
-            .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans de nouvelles playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes into new local playlists."}))
+            .child(theme::note(if fr{"Collez un lien Apple Podcasts ou RSS pour importer toute la série."}else{"Paste an Apple Podcasts or RSS link. Show and episode links import the entire available series."}))
             .child(theme::small_field(Input::new(&self.podcast_url)))
             .child(checkbox).child(actions)
     }

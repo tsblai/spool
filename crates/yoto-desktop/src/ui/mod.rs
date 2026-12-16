@@ -211,7 +211,7 @@ impl AppView {
             vault_title: cx
                 .new(|cx| InputState::new(window, cx).placeholder("Film or TV show title")),
             podcast_url: cx
-                .new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml")),
+                .new(|cx| InputState::new(window, cx).placeholder("Apple Podcasts or RSS URL")),
             rescan_book: None,
             podcast_status: String::new(),
             podcast_stop: None,

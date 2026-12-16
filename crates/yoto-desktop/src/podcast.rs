@@ -99,7 +99,7 @@ impl Feed {
             .root_element()
             .children()
             .find(|n| n.has_tag_name("channel"))
-            .context("Use an RSS feed URL, not a podcast website")?;
+            .context("Paste an Apple Podcasts link or a direct RSS feed URL")?;
         if self.title.is_empty() {
             self.title = title(channel, "Podcast")
         }
@@ -458,6 +458,76 @@ async fn episode(
     Ok(m)
 }
 
+/// Resolve only the show ID. Do not forward tracking parameters or an episode's ?i=.
+fn apple_lookup(url: &Url) -> Result<Option<(u64, Url)>> {
+    if !matches!(
+        url.domain(),
+        Some("podcasts.apple.com" | "itunes.apple.com")
+    ) {
+        return Ok(None);
+    }
+    ensure!(
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none(),
+        "Use an HTTPS Apple Podcasts link"
+    );
+    let parts: Vec<_> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (country, rest) = match parts.as_slice() {
+        [cc, rest @ ..] if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            (Some(cc.to_ascii_lowercase()), rest)
+        }
+        rest => (None, rest),
+    };
+    let id = match rest {
+        ["podcast", id] | ["podcast", _, id] => id.strip_prefix("id"),
+        _ => None,
+    }
+    .and_then(|v| v.parse::<u64>().ok())
+    .filter(|n| *n > 0)
+    .context("Paste a show or episode link from Apple Podcasts")?;
+    let mut lookup = Url::parse("https://itunes.apple.com/lookup")?;
+    lookup
+        .query_pairs_mut()
+        .append_pair("id", &id.to_string())
+        .append_pair("entity", "podcast");
+    if let Some(cc) = country {
+        lookup.query_pairs_mut().append_pair("country", &cc);
+    }
+    Ok(Some((id, lookup)))
+}
+
+async fn resolve_source(input: &str, stop: &AtomicBool) -> Result<String> {
+    let source = input.trim();
+    let url = Url::parse(source).context("Paste an Apple Podcasts link or HTTPS RSS URL")?;
+    let Some((id, lookup)) = apple_lookup(&url)? else {
+        // Old imports hash the exact RSS string, including its original escaping.
+        return Ok(source.to_owned());
+    };
+    let mut bytes = Vec::new();
+    download(lookup, &mut bytes, 1_000_000, stop)
+        .await
+        .context("Apple Podcasts lookup failed. Try again or paste the RSS URL.")?;
+    let data: serde_json::Value =
+        serde_json::from_slice(&bytes).context("Apple returned an invalid podcast listing")?;
+    let feed = data["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["kind"] == "podcast" && row["collectionId"].as_u64() == Some(id))
+        .and_then(|row| row["feedUrl"].as_str())
+        .map(str::trim)
+        .filter(|url| url.starts_with("https://"))
+        .context("Apple has no public HTTPS feed for this show. Try the publisher’s RSS URL.")?;
+    Ok(feed.to_owned())
+}
+
 pub async fn run(
     service: Arc<Session>,
     source: String,
@@ -467,8 +537,8 @@ pub async fn run(
     stop: Arc<AtomicBool>,
     progress: tokio::sync::watch::Sender<String>,
 ) -> Result<String> {
-    let source = source.trim().to_owned();
-    let mut page = Some(Url::parse(source.trim()).context("Paste an HTTPS podcast RSS URL")?);
+    let source = resolve_source(&source, &stop).await?;
+    let mut page = Some(Url::parse(&source).context("Invalid podcast feed URL")?);
     let mut feed = Feed::default();
     let mut pages = HashSet::new();
     while let Some(url) = page {
@@ -689,6 +759,57 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn apple_podcasts_resolves_show_and_episode_to_rss() -> Result<()> {
+        let stop = AtomicBool::new(false);
+        let link = "https://podcasts.apple.com/gb/podcast/test/id1234?i=5678&uo=4";
+        let (_, url) = apple_lookup(&Url::parse(link)?)?.unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://itunes.apple.com/lookup?id=1234&entity=podcast&country=gb"
+        );
+        let rss = "https://example.org/feed";
+        let data=br#"{"results":[{"kind":"podcast","collectionId":10,"feedUrl":"https://example.org/other"},{"kind":"podcast","collectionId":1234,"feedUrl":"https://example.org/feed"}]}"#;
+        for input in [
+            link,
+            "https://podcasts.apple.com/podcast/id1234/",
+            "https://itunes.apple.com/us/podcast/show/id1234",
+            rss,
+        ] {
+            let result = FIXTURES
+                .scope(
+                    HashMap::from([("/lookup".into(), data.to_vec())]),
+                    resolve_source(input, &stop),
+                )
+                .await?;
+            assert_eq!(result, rss);
+        }
+        assert!(apple_lookup(&Url::parse("https://podcasts.apple.com/us/chart")?).is_err());
+        assert!(
+            apple_lookup(&Url::parse(
+                "https://podcasts.apple.com.example.org/podcast/id1234"
+            )?)?
+            .is_none()
+        );
+        assert!(
+            FIXTURES
+                .scope(
+                    HashMap::from([("/lookup".into(), br#"{"results":[]}"#.to_vec())]),
+                    resolve_source(link, &stop)
+                )
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "Live Apple Podcasts lookup only"]
+    async fn apple_podcasts_live_lookup() -> Result<()> {
+        let feed=resolve_source("https://podcasts.apple.com/us/podcast/the-alien-adventures-of-finn-caspian-science-fiction/id1139672164?uo=4",&AtomicBool::new(false)).await?;
+        assert!(feed.starts_with("https://") && !feed.contains("podcasts.apple.com"));
+        Ok(())
+    }
     #[test]
     fn archived_episodes_survive_rolling_feeds() {
         for newest in [true, false] {

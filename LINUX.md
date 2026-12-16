@@ -167,9 +167,12 @@ tracks in the library. Only import material you have permission to use.
 
 ## Import a podcast
 
-Open **Import audio**, paste the public HTTPS RSS feed under **Import a podcast**
+Open **Import audio**, paste an Apple Podcasts link or public HTTPS RSS feed under **Import a podcast**
 and select **Newest first** or **Oldest first**. Either button starts downloading
-the whole available feed, including linked next pages. Check available disk
+the whole available feed, including linked next pages. Apple episode links
+also import the full show. Spool looks up the show ID in the linked storefront
+and saves the publisher’s public RSS URL for duplicate detection and rescans.
+Apple subscription-only episodes are unavailable. Check available disk
 space for large shows. Keep Spool open. Stop leaves completed audio in your
 library. Importing the same URL again reuses episodes by GUID (or enclosure
 URL when there is no GUID) and creates fresh local playlists.
