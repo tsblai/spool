@@ -67,6 +67,17 @@ impl Capacity {
 }
 
 impl Service {
+    pub(crate) fn embedded_book_cover(&self, original: AssetId) -> Result<Option<AssetId>> {
+        let input = self.store.materialize(&self.asset(original)?)?;
+        let (_, tags) = self.tools.probe_import(input.path())?;
+        let Some(index) = tags.cover else {
+            return Ok(None);
+        };
+        let raw = self.store.lease("image")?;
+        self.tools.extract_cover(input.path(), index, raw.path())?;
+        Ok(Some(self.full_cover(raw.path())?.id))
+    }
+
     pub(super) fn sync_book(
         &self,
         account: AccountId,
@@ -81,10 +92,24 @@ impl Service {
             return Err(Failure::Validation(messages::PLAYLIST_EMPTY.into()));
         }
         let mut whole = Playlist::new(title.chars().take(Rules::TITLE_MAX).collect())?;
+        let mut cover = self
+            .db
+            .get::<PodcastFeed>(Table::Remote, &format!("rss:{key}"))?
+            .and_then(|feed| feed.cover)
+            .filter(|id| matches!(self.store.missing(*id), Ok(false)));
+        let mut checked = std::collections::BTreeSet::new();
         for (id, recipe) in media {
             let mut item = self.media(id)?;
             if !item.recipes.contains(&recipe) {
                 return Err(Failure::Validation(messages::RECIPE_NOT_OF_MEDIA.into()));
+            }
+            // Older imports kept the display icon but the original still contains
+            // the full image. Avoid re-reading every episode of a long podcast.
+            if cover.is_none()
+                && (checked.is_empty() || (!item.podcast() && item.icon.is_some()))
+                && checked.insert(item.original)
+            {
+                cover = self.embedded_book_cover(item.original).ok().flatten();
             }
             if matches!(&item.icon,Some(IconReference::Yoto{account:a,..}) if a!=&account) {
                 item.icon = None;
@@ -156,7 +181,7 @@ impl Service {
                 if old.revision != binding.revision {
                     return Err(Failure::Conflict);
                 }
-                if same_content(&old, &p) {
+                if same_content(&old, &p) && cover.is_none_or(|id| old.metadata.cover == Some(id)) {
                     continue;
                 }
                 p.metadata = old.metadata.clone();
@@ -184,6 +209,7 @@ impl Service {
                 }
                 CloudPlaylistWrite::Create
             };
+            p.metadata.cover = cover.or(p.metadata.cover);
             writes.push((p, intent));
         }
         let queued = writes.len();
@@ -199,6 +225,28 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rss_cover(service: &Service, key: &str) -> AssetId {
+        let file = service.store.lease("png").unwrap();
+        image::RgbaImage::from_pixel(512, 384, image::Rgba([3u8, 22, 107, 255]))
+            .save(file.path())
+            .unwrap();
+        let id = service.full_cover(file.path()).unwrap().id;
+        let feed = PodcastFeed {
+            cover: Some(id),
+            url: "https://example.org/feed".into(),
+            show: "Show".into(),
+            newest: false,
+            strip_ads: false,
+            order: Default::default(),
+        };
+        service
+            .db
+            .put(Table::Remote, &format!("rss:{key}"), &feed)
+            .unwrap();
+        assert!(service.db.asset_roots().unwrap().contains(&id));
+        id
+    }
+
     fn seed(service: &Service, seconds: f64) -> (MediaId, RecipeId) {
         let base = service.db.path.parent().unwrap().join("fixture.mp3");
         std::fs::write(&base, b"mock original").unwrap();
@@ -326,7 +374,12 @@ mod tests {
         service.select_account(account.clone()).unwrap();
         let short = seed(&service, 3.);
         let long = seed(&service, 6. * 3600.);
-        for (key, media) in [("short", vec![short; 101]), ("long", vec![long])] {
+        let cover = rss_cover(&service, "podcast:short");
+        rss_cover(&service, "podcast:long");
+        for (key, media) in [
+            ("podcast:short", vec![short; 101]),
+            ("podcast:long", vec![long]),
+        ] {
             service
                 .execute(Command::SyncBook {
                     account: account.clone(),
@@ -343,6 +396,7 @@ mod tests {
             let JobRequest::Publish { snapshot, .. } = &job.request else {
                 panic!()
             };
+            assert_eq!(snapshot.metadata.cover, Some(cover));
             assert_eq!(
                 snapshot
                     .chapters
@@ -389,23 +443,37 @@ mod tests {
             .unwrap();
         let sync = |name: &str| Command::SyncBook {
             account: account.clone(),
-            key: "book".into(),
+            key: "podcast:book".into(),
             title: name.into(),
             media: vec![item],
         };
         let mut previous = None::<serde_json::Value>;
-        for title in ["First", "Updated"] {
+        for (index, title) in ["First", "First", "Updated"].into_iter().enumerate() {
+            // First update only adds missing original artwork to an existing card.
+            let cover_url = "https://example.test/pub/cover1";
+            let cover = (index > 0).then(|| rss_cover(&service, "podcast:book"));
+            if cover.is_some() {
+                Mock::given(method("POST"))
+                    .and(path("/media/coverImage/user/me/upload"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "coverImage":{"mediaId":"cover1","mediaUrl":cover_url}
+                    })))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
             service.execute(sync(title)).await.unwrap();
             let job = service.db.list::<Job>(Table::Job).unwrap().pop().unwrap();
             let JobRequest::Publish { snapshot, .. } = &job.request else {
                 panic!()
             };
+            assert_eq!(snapshot.metadata.cover, cover);
             let mut document = crate::api::write_playlist(
                 snapshot,
                 &account,
                 std::slice::from_ref(&mapping),
                 &Default::default(),
-                None,
+                cover.map(|_| cover_url),
             )
             .unwrap();
             document["cardId"] = serde_json::json!("stable-id");
@@ -440,15 +508,16 @@ mod tests {
             service.run_job(job.clone()).await;
             let state = service.job(job.id).unwrap().state;
             assert!(matches!(state, JobState::Completed { .. }), "{state:?}");
-            if title == "Updated" {
+            if index > 0 {
                 let requests = server.received_requests().await.unwrap();
                 let body: serde_json::Value = requests
                     .iter()
-                    .find(|r| r.method.as_str() == "POST")
+                    .find(|r| r.method.as_str() == "POST" && r.url.path() == "/content")
                     .unwrap()
                     .body_json()
                     .unwrap();
                 assert_eq!(body["cardId"], "stable-id");
+                assert_eq!(body["metadata"]["cover"]["imageL"], cover_url);
             }
             server.verify().await;
             server.reset().await;

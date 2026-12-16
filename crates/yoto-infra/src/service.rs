@@ -2430,19 +2430,7 @@ impl Service {
                     crate::media::prepare_icon(&path, lease.path())?;
                     self.store.put(lease.path(), "png")?
                 } else {
-                    let metadata = std::fs::metadata(&path).map_err(storage)?;
-                    if metadata.len() > 8_000_000 {
-                        return Err(Failure::Validation(messages::IMAGE_TOO_LARGE.into()));
-                    }
-                    let decoded = crate::media::read_image(&path)?;
-                    if decoded.width() > 8192 || decoded.height() > 8192 {
-                        return Err(Failure::Validation(
-                            messages::IMAGE_DIMENSIONS_EXCEED.into(),
-                        ));
-                    }
-                    let lease = self.store.lease("png")?;
-                    decoded.save(lease.path()).map_err(crate::media_error)?;
-                    self.store.put(lease.path(), "png")?
+                    self.full_cover(&path)?
                 };
                 self.db.pin_draft_asset(&asset, None)?;
                 Ok(Reply::Asset(asset.id))
@@ -3282,16 +3270,27 @@ impl Service {
         self.tools.extract_cover(path, index, raw.path())?;
         let png = self.store.lease("png")?;
         crate::media::prepare_icon(raw.path(), png.path())?;
-        let digest = crate::recovery::checksum(png.path())?;
+        Ok(IconReference::Local {
+            asset: self.shared_png(png.path())?.id,
+        })
+    }
+    fn full_cover(&self, path: &std::path::Path) -> Result<Asset> {
+        let decoded = crate::media::read_image(path)?;
+        let png = self.store.lease("png")?;
+        decoded.save(png.path()).map_err(crate::media_error)?;
+        self.shared_png(png.path())
+    }
+    fn shared_png(&self, path: &std::path::Path) -> Result<Asset> {
+        let digest = crate::recovery::checksum(path)?;
         let _guard = self.asset_mutation.lock().map_err(storage)?;
-        if let Some(existing) = self.db.existing_icon(&digest)?
+        if let Some(existing) = self.db.existing_png(&digest)?
             && !self.store.missing(existing.id)?
         {
-            return Ok(IconReference::Local { asset: existing.id });
+            return Ok(existing);
         }
-        let asset = self.store.put(png.path(), "png")?;
+        let asset = self.store.put(path, "png")?;
         self.db.put(Table::Asset, &asset.id.to_string(), &asset)?;
-        Ok(IconReference::Local { asset: asset.id })
+        Ok(asset)
     }
     /// Acquire, analyse and record one import.
     async fn import(

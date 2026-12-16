@@ -69,14 +69,28 @@ fn artwork(node: roxmltree::Node<'_, '_>, base: &Url) -> Option<Url> {
         })
 }
 
-async fn podcast_icon(
+async fn podcast_art(
     service: &Session,
     url: Url,
     stop: &AtomicBool,
-) -> Result<yoto_domain::IconReference> {
+    keep_cover: bool,
+) -> Result<(yoto_domain::IconReference, Option<yoto_domain::AssetId>)> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("artwork");
     download(url, tokio::fs::File::create(&path).await?, 8_000_000, stop).await?;
+    let cover = if keep_cover {
+        Some(
+            service
+                .execute(Command::StoreImage {
+                    path: path.clone(),
+                    pixel_art: false,
+                })
+                .await?
+                .into_asset()?,
+        )
+    } else {
+        None
+    };
     let asset = service
         .execute(Command::StoreImage {
             path,
@@ -84,10 +98,51 @@ async fn podcast_icon(
         })
         .await?
         .into_asset()?;
-    Ok(yoto_domain::IconReference::Local { asset })
+    Ok((yoto_domain::IconReference::Local { asset }, cover))
+}
+
+async fn podcast_icon(
+    service: &Session,
+    url: Url,
+    stop: &AtomicBool,
+) -> Result<yoto_domain::IconReference> {
+    Ok(podcast_art(service, url, stop, false).await?.0)
+}
+
+/// Older imports only saved 16×16 icons. Recover the show image without
+/// reimporting episodes or overwriting the latest rescan order.
+pub(crate) async fn recover_cover(service: &Session, key: &str, source: &str) -> Result<()> {
+    let mut xml = Vec::new();
+    let stop = AtomicBool::new(false);
+    let base = download(Url::parse(source)?, &mut xml, 32 << 20, &stop).await?;
+    let mut feed = Feed::default();
+    feed.page(std::str::from_utf8(&xml)?, &base)?;
+    let Some(url) = feed.cover_url() else {
+        return Ok(());
+    };
+    let (_, cover) = podcast_art(service, url, &stop, true).await?;
+    if let Some(mut latest) = service.snapshot().await?.podcasts.remove(key)
+        && latest.url == source
+        && latest.cover.is_none()
+    {
+        latest.cover = cover;
+        service
+            .execute(Command::RememberPodcast {
+                key: key.to_owned(),
+                feed: latest,
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 impl Feed {
+    fn cover_url(&self) -> Option<Url> {
+        self.artwork
+            .clone()
+            .or_else(|| self.episodes.iter().find_map(|e| e.artwork.clone()))
+    }
+
     fn page(&mut self, xml: &str, base: &Url) -> Result<Option<Url>> {
         let doc = roxmltree::Document::parse_with_options(
             xml,
@@ -647,7 +702,21 @@ pub async fn run(
         .iter()
         .map(|e| episode_name(&source, strip_ads, &e.id))
         .collect();
+    let mut icons = HashMap::new();
+    let mut cover = saved.and_then(|f| f.cover);
+    if let Some(url) = feed.cover_url()
+        && let Ok(Ok((icon, original))) = tokio::time::timeout(
+            Duration::from_secs(25),
+            podcast_art(&service, url.clone(), &stop, true),
+        )
+        .await
+    {
+        icons.insert(url, Some(icon));
+        cover = original;
+    }
+    ensure!(!stop.load(Ordering::Relaxed), "Stopped");
     let config = PodcastFeed {
+        cover,
         url: source.clone(),
         show: feed.title.clone(),
         newest,
@@ -681,7 +750,6 @@ pub async fn run(
     let mut restored = 0;
     let mut items = Vec::new();
     let mut errors = Vec::new();
-    let mut icons = HashMap::new();
     let mut missing = 0;
     for (i, e) in feed.episodes.into_iter().enumerate() {
         ensure!(
@@ -895,8 +963,12 @@ mod tests {
             .output()?
             .stdout;
         let key = MediaItem::group_key("podcast", "Show", "");
+        let mut image = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(320, 240, image::Rgba([12, 23, 34, 255]))
+            .write_to(&mut image, image::ImageFormat::Png)?;
         let scan = |numbers: &[u8], downloads: &[u8], rescan: bool| {
-            let mut xml = "<rss><channel><title>Show</title>".to_string();
+            let mut xml =
+                "<rss><channel><title>Show</title><image><url>/cover.png</url></image>".to_string();
             for n in numbers {
                 xml += &format!(
                     r#"<item><title>Episode {n}</title><guid>id{n}</guid><pubDate>2025-01-0{n}T00:00:00Z</pubDate><enclosure url="/{n}.mp3"/></item>"#
@@ -904,6 +976,7 @@ mod tests {
             }
             xml += "</channel></rss>";
             let mut files = HashMap::from([("/feed".to_string(), xml.into_bytes())]);
+            files.insert("/cover.png".into(), image.get_ref().clone());
             for n in downloads {
                 files.insert(format!("/{n}.mp3"), audio.clone());
             }
@@ -924,6 +997,16 @@ mod tests {
         let first = service.snapshot().await?;
         assert_eq!(first.media.len(), 2);
         assert_eq!(first.playlists.len(), 1);
+        let cover = first.podcasts[&key]
+            .cover
+            .context("Missing original cover")?;
+        assert!(first.media.iter().all(
+            |m| matches!(m.icon,Some(yoto_domain::IconReference::Local{asset}) if asset!=cover)
+        ));
+        let Reply::Picture(bytes) = service.execute(Command::CoverPreview(cover)).await? else {
+            bail!("no cover")
+        };
+        assert!(image::load_from_memory(&bytes)?.width() > 16);
         let original = first
             .media
             .iter()

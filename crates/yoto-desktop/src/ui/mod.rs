@@ -556,6 +556,14 @@ impl AppView {
         cx.spawn(async move |weak, cx| {
             let result = rt
                 .spawn(async move {
+                    if let Command::SyncBook { key, .. } = &command
+                        && let Some(feed) = worker_base.podcasts.get(key)
+                        && feed.cover.is_none()
+                    {
+                        // Artwork is optional. A slow or unavailable feed must not block audio sync.
+                        let _ = tokio::time::timeout(Duration::from_secs(15),
+                            crate::podcast::recover_cover(&service, key, &feed.url)).await;
+                    }
                     let reply = service.execute(command).await;
                     let delta = service.interface_changes(previous).await?;
                     let prepared = tokio::task::spawn_blocking(move || {

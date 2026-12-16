@@ -71,6 +71,12 @@ This queues the full book, including files hidden by search. Albums use disc and
 Spool uses each file’s latest finished cut or the original. Check **Imports**
 for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
 
+Every part gets the full-resolution embedded album image or RSS show artwork
+when available. If a feed has no show artwork, Spool tries episode artwork.
+The player display keeps its 16×16 icons. Yoto handles final cover conversion.
+Sync again to add covers to existing linked playlists. For older podcasts
+without a saved feed, use **Rescan** to link the feed first.
+
 Spool plans chapter tracks and long recordings before splitting the book into
 numbered playlists. Each part fits 100 tracks, five hours and 500 MB at the
 configured MP3 bitrate. Even a single long file can span multiple playlists.

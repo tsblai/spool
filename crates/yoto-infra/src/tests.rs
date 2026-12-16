@@ -2549,6 +2549,17 @@ async fn embedded_album_art_import_and_legacy_scan() -> Result<()> {
         .await?
         .into_pixel_art()?;
     assert_eq!(pixels.pixels, [[color; 16]; 16]);
+    let mut full_ids = std::collections::BTreeSet::new();
+    for item in &items {
+        let full = service.embedded_book_cover(item.original)?.unwrap();
+        assert_ne!(full, asset);
+        let file = service.store.materialize(&service.asset(full)?)?;
+        let image = crate::media::read_image(file.path())?.to_rgba8();
+        assert_eq!(image.dimensions(), (256, 192));
+        assert_eq!(image.get_pixel(255, 191).0, color);
+        full_ids.insert(full);
+    }
+    assert_eq!(full_ids.len(), 1);
     // Simulate an old import and an explicitly cleared icon.
     items[0].icon = None;
     items[0].album.as_mut().unwrap().artwork_checked = false;

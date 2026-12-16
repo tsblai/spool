@@ -505,6 +505,9 @@ pub enum PreviewStatus {
 /// Feed identity is kept in the catalogue, never in exported audio tags.
 #[derive(Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct PodcastFeed {
+    /// Full-size RSS artwork, independent of episode display icons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<AssetId>,
     pub url: String,
     pub show: String,
     pub newest: bool,

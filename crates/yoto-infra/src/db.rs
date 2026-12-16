@@ -102,7 +102,7 @@ impl Database {
         self.changed_tables(&[Table::Media, Table::Asset, Table::Recipe]);
         Ok(())
     }
-    pub(crate) fn existing_icon(&self, hash: &str) -> Result<Option<Asset>> {
+    pub(crate) fn existing_png(&self, hash: &str) -> Result<Option<Asset>> {
         self.lock()?
             .query_row(
                 "SELECT payload FROM assets WHERE json_extract(payload,'$.value.extension')='png'
@@ -1198,6 +1198,7 @@ impl Database {
     }
     pub fn asset_roots(&self) -> Result<std::collections::BTreeSet<AssetId>> {
         let mut roots = std::collections::BTreeSet::new();
+        roots.extend(self.podcasts()?.values().filter_map(|feed| feed.cover));
         {
             let c = self.lock()?;
             let mut q = c

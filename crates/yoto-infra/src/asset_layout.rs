@@ -208,6 +208,13 @@ impl AssetStore {
             .map(|a| (a.id, a))
             .collect();
         let mut planned = Paths::new();
+        for feed in db.podcasts()?.values() {
+            if let Some(id) = feed.cover {
+                planned
+                    .entry(id)
+                    .or_insert(Path::new("Artwork/Covers").join(component(&feed.show)));
+            }
+        }
         let mut tracks = BTreeMap::new();
         let mut codecs = BTreeMap::new();
         for m in db.list::<MediaItem>(Table::Media)? {
