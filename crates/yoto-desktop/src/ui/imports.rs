@@ -1190,17 +1190,10 @@ impl AppView {
                 v.podcast_strip_ads = *checked;
                 cx.notify();
             }));
-        let hint = if !available {
-            "Configure MinusPod in ~/.config/spool/minuspod.json to enable ad removal."
-        } else if self.podcast_strip_ads {
-            "Sends each episode to MinusPod before import. Check the cuts before publishing."
-        } else {
-            "Use MinusPod to remove detected ads."
-        };
         theme::inset().flex().flex_col().gap(px(10.))
             .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
             .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans de nouvelles playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes into new local playlists."}))
             .child(theme::small_field(Input::new(&self.podcast_url)))
-            .child(checkbox).child(theme::note(hint)).child(actions)
+            .child(checkbox).child(actions)
     }
 }
