@@ -269,3 +269,17 @@ Linux previews use GStreamer playbin through a persistent, isolated Python
 worker. Spool verifies the source and decrypts it when needed, then GStreamer
 decodes only as playback progresses. The same temporary source is reused for
 seeks. FFmpeg remains required for imports and audio processing.
+
+## Restarting a web import
+
+Closing Spool during a podcast import, rescan, Internet Archive folder import
+or AudioVault import leaves the request in the current profile. Reopen the same
+profile to resume automatically. Spool checks the source again and reuses
+completed tracks. An unfinished download starts over. Keep AudioVault files
+and ZIPs in place until the import finishes.
+
+**Stop import** and **Stop rescan** cancel recovery and keep completed audio.
+The pending request is a user-only JSON file containing the source URL or file
+paths and import options. Treat it as private if the feed URL includes a token.
+It is removed on success or explicit cancellation. A failed request can be
+retried on restart or replaced by starting a new import.

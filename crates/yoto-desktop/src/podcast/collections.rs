@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 pub enum Source {
     Archive(String),
     Vault(String, Vec<PathBuf>),
@@ -390,9 +391,30 @@ mod tests {
             true,
         )
         .await?;
+        // Simulate exiting after the first catalogue commit but before tagging it.
+        use crate::podcast::pending::Pending;
+        let profile = service.profile().to_owned();
+        Pending::Collection(Source::Vault("Sample show".into(), vec![path])).save(&profile)?;
+        let first = dir.path().join(format!(
+            "vault-{:x}.audio",
+            Sha256::digest(b"Sample show\0season.zip/season/2.mp3")
+        ));
+        std::fs::write(&first, &mp3.stdout)?;
+        let original = import_file(&service, &first).await?.id;
+        service.shutdown();
+        drop(service);
+        let service = Session::connect(
+            profile.clone(),
+            yoto_infra::media::Tools::at("/usr/bin".into()),
+            true,
+        )
+        .await?;
+        let Some(Pending::Collection(source)) = Pending::load(&profile)? else {
+            panic!("lost import")
+        };
         let msg = run(
             service.clone(),
-            Source::Vault("Sample show".into(), vec![path]),
+            source,
             Arc::new(false.into()),
             tokio::sync::watch::channel(String::new()).0,
         )
@@ -400,6 +422,12 @@ mod tests {
         assert!(msg.contains("2 files · 1 playlist"), "{msg}");
         let snap = service.snapshot().await?;
         assert_eq!(snap.media.len(), 2);
+        assert!(
+            snap.media
+                .iter()
+                .any(|m| m.id == original && m.title == "2")
+        );
+        assert_eq!(snap.playlists.len(), 1);
         assert!(
             snap.media
                 .iter()

@@ -1,6 +1,7 @@
 //! Import RSS enclosures through Spool's normal local media and playlist commands.
 pub(crate) mod collections;
 pub(crate) mod minuspod;
+pub(crate) mod pending;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use reqwest::Url;
@@ -259,27 +260,43 @@ async fn write_response(
 }
 
 async fn import_file(service: &Session, path: &std::path::Path) -> Result<MediaItem> {
-    service
-        .execute(Command::Import(vec![ImportSelection::LocalFile {
-            path: path.into(),
-        }]))
-        .await?;
+    // A catalogue job can outlive the desktop that submitted it. Join it
+    // by stable source name before submitting a replacement from a new tempdir.
+    let mut submitted = false;
     loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
         let snapshot = service.snapshot().await?;
         if let Some(media)=snapshot.media.into_iter().find(|m|matches!(&m.provenance,Provenance::LocalFile{name} if Some(std::ffi::OsStr::new(name))==path.file_name())){
             return Ok(media)
         }
+        let mut active = false;
         for job in snapshot.jobs {
-            if matches!(job.request,JobRequest::Import{selection:ImportSelection::LocalFile{path:ref p}} if p==path)
-            {
-                match job.state {
-                    JobState::Failed { failure } => bail!("{failure}"),
-                    JobState::Cancelled => bail!("Cancelled"),
-                    _ => {}
+            let JobRequest::Import {
+                selection: ImportSelection::LocalFile { path: ref p },
+            } = job.request
+            else {
+                continue;
+            };
+            if p.file_name() != path.file_name() {
+                continue;
+            }
+            match job.state {
+                JobState::Failed { failure } if p == path && submitted => bail!("{failure}"),
+                JobState::Cancelled if p == path && submitted => bail!("Cancelled"),
+                JobState::Queued | JobState::Running { .. } | JobState::Retry { .. } => {
+                    active = true
                 }
+                _ => {}
             }
         }
+        if !submitted && !active {
+            service
+                .execute(Command::Import(vec![ImportSelection::LocalFile {
+                    path: path.into(),
+                }]))
+                .await?;
+            submitted = true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 fn batches(items: &[MediaItem]) -> Result<Vec<Vec<&MediaItem>>> {
@@ -313,6 +330,7 @@ fn batches(items: &[MediaItem]) -> Result<Vec<Vec<&MediaItem>>> {
 }
 async fn playlists(service: &Session, show: &str, items: &[MediaItem]) -> Result<usize> {
     let lists = batches(items)?;
+    let existing = service.snapshot().await?.playlists;
     for (i, list) in lists.iter().enumerate() {
         let suffix = if lists.len() > 1 {
             format!(" · {}/{}", i + 1, lists.len())
@@ -324,6 +342,25 @@ async fn playlists(service: &Session, show: &str, items: &[MediaItem]) -> Result
             .take(Rules::TITLE_MAX - suffix.chars().count())
             .collect::<String>()
             + &suffix;
+        // A shutdown may have committed earlier parts of a multi-playlist import.
+        if existing.iter().any(|p| {
+            if p.title != name || !matches!(p.origin, yoto_domain::DraftOrigin::New) {
+                return false;
+            }
+            let mut ids = p
+                .chapters
+                .iter()
+                .flat_map(|c| &c.tracks)
+                .map(|t| match t.media {
+                    yoto_domain::TrackMedia::Local { media, .. } => Some(media),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            ids.dedup();
+            ids.into_iter().eq(list.iter().map(|m| Some(m.id)))
+        }) {
+            continue;
+        }
         let Reply::OpenedPlaylist(playlist) = service.execute(Command::NewPlaylist(name)).await?
         else {
             bail!("Could not create playlist")
@@ -1132,7 +1169,16 @@ mod tests {
             .await?;
         for name in ["Old", "New"] {
             playlists(&service, name, &items).await?;
+            playlists(&service, name, &items).await?;
             let snapshot = service.snapshot().await?;
+            assert_eq!(
+                snapshot
+                    .playlists
+                    .iter()
+                    .filter(|p| p.title == name)
+                    .count(),
+                1
+            );
             let p = snapshot.playlists.iter().find(|p| p.title == name).unwrap();
             assert_eq!(p.chapters[0].title, name);
             assert_eq!(p.chapters.len(), 2);

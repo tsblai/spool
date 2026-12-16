@@ -1,4 +1,5 @@
 use super::*;
+use crate::podcast::pending::Pending;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::spinner::Spinner;
 use yoto_infra::service::ConflictChoice;
@@ -114,7 +115,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
             ImportTab::Archive => view.archive_panel(cx),
             ImportTab::Vault => view.vault_panel(cx),
         })
-        .children(view.podcast_stop.clone().map(|stop| {
+        .children(view.podcast_stop.as_ref().map(|_| {
             theme::pill(
                 Button::new("stop-import")
                     .label(
@@ -125,9 +126,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                         },
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        v.podcast_status = "Stopping…".into();
-                        cx.notify();
+                        v.stop_import(cx);
                     })),
                 theme::Look::Outline,
                 theme::Height::Medium,
@@ -1088,29 +1087,92 @@ impl AppView {
         if self.podcast_stop.is_some() {
             return;
         }
-        self.rescan_book = rescan.clone();
-        if rescan.is_some() {
+        let pending = match online {
+            Some(input) => Pending::Collection(input),
+            None => Pending::Podcast {
+                source,
+                newest,
+                strip_ads,
+                rescan,
+            },
+        };
+        self.begin_import(Some(pending), cx);
+    }
+    pub(super) fn stop_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(stop) = &self.podcast_stop {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.podcast_status = "Stopping…".into();
+            if let Err(e) = Pending::clear(self.service.profile()) {
+                self.warn(format!("Could not clear saved import: {e}"), cx);
+            }
+            cx.notify();
+        }
+    }
+    pub(super) fn resume_import(&mut self, cx: &mut Context<Self>) {
+        self.begin_import(None, cx);
+    }
+    fn begin_import(&mut self, request: Option<Pending>, cx: &mut Context<Self>) {
+        use crate::podcast::collections::Source;
+        let profile = self.service.profile().to_owned();
+        let lock = match Pending::lock(&profile) {
+            Ok(lock) => lock,
+            Err(e) => {
+                self.podcast_status = e.to_string();
+                return;
+            }
+        };
+        let pending = match request {
+            Some(pending) => {
+                if let Err(e) = pending.save(&profile) {
+                    self.warn(format!("Could not save import: {e}"), cx);
+                    return;
+                }
+                pending
+            }
+            None => match Pending::load(&profile) {
+                Ok(Some(pending)) => pending,
+                Ok(None) => return,
+                Err(e) => {
+                    self.podcast_status = format!("Could not resume import: {e}");
+                    return;
+                }
+            },
+        };
+        self.import_tab = match &pending {
+            Pending::Podcast { .. } => ImportTab::Podcast,
+            Pending::Collection(Source::Archive(_)) => ImportTab::Archive,
+            Pending::Collection(Source::Vault(..)) => ImportTab::Vault,
+        };
+        self.rescan_book = match &pending {
+            Pending::Podcast { rescan, .. } => rescan.clone(),
+            _ => None,
+        };
+        if self.rescan_book.is_some() {
             self.sort = CatalogueSort::EpisodeOrder;
             self.filter_library(cx);
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.podcast_stop = Some(stop.clone());
-        self.podcast_status = if online.is_some() {
+        self.podcast_status = if matches!(pending, Pending::Collection(_)) {
             "Reading audio collection…"
         } else {
             "Looking up podcast…"
         }
         .into();
         let (tx, mut rx) = tokio::sync::watch::channel(String::new());
-        let task = if let Some(input) = online {
-            self.runtime.spawn(crate::podcast::collections::run(
+        let task = match pending {
+            Pending::Collection(input) => self.runtime.spawn(crate::podcast::collections::run(
                 self.service.clone(),
                 input,
                 stop,
                 tx,
-            ))
-        } else {
-            self.runtime.spawn(crate::podcast::run(
+            )),
+            Pending::Podcast {
+                source,
+                newest,
+                strip_ads,
+                rescan,
+            } => self.runtime.spawn(crate::podcast::run(
                 self.service.clone(),
                 source,
                 newest,
@@ -1118,7 +1180,7 @@ impl AppView {
                 rescan,
                 stop,
                 tx,
-            ))
+            )),
         };
         cx.spawn(async move |weak, cx| {
             while rx.changed().await.is_ok() {
@@ -1129,10 +1191,14 @@ impl AppView {
                 });
             }
             let status = match task.await {
-                Ok(Ok(message)) => message,
+                Ok(Ok(message)) => match Pending::clear(&profile) {
+                    Ok(()) => message,
+                    Err(e) => format!("{message} · Could not clear saved import: {e}"),
+                },
                 Ok(Err(err)) => format!("{err}"),
                 Err(_) => "Import interrupted".into(),
             };
+            drop(lock);
             let _ = weak.update(cx, |view, cx| {
                 view.podcast_stop = None;
                 view.podcast_status = status;

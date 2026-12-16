@@ -248,9 +248,7 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .label(if running { "Stop rescan" } else { "Rescan" })
                         .on_click(cx.listener(move |v, _, window, cx| {
                             if running {
-                                if let Some(stop) = &v.podcast_stop {
-                                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
+                                v.stop_import(cx);
                             } else {
                                 v.rescan_podcast(target.clone(), window, cx);
                             }

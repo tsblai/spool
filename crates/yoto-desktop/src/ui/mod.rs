@@ -257,6 +257,7 @@ impl AppView {
         };
         view.refresh_playlists(cx);
         view.load_media_icons(cx);
+        view.resume_import(cx);
         view
     }
     fn adopt(&mut self, prepared: PreparedSnapshot, cx: &mut Context<Self>) {
