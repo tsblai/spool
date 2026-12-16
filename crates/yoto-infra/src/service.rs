@@ -1,3 +1,5 @@
+#[path = "book_sync.rs"]
+mod book_sync;
 use crate::{
     api::{Group, Icon, RemoteCard, YotoGateway},
     assets::{AssetStore, Lease},
@@ -202,6 +204,12 @@ pub enum Command {
     DeleteRemote {
         account: AccountId,
         card: CardId,
+    },
+    SyncBook {
+        account: AccountId,
+        key: String,
+        title: String,
+        media: Vec<(MediaId, RecipeId)>,
     },
     Publish {
         account: AccountId,
@@ -944,6 +952,7 @@ impl Service {
             | Command::SaveShortcuts { account, .. }
             | Command::LoadRemote { account, .. }
             | Command::DeleteRemote { account, .. }
+            | Command::SyncBook { account, .. }
             | Command::Publish { account, .. }
             | Command::Player { account, .. }
             | Command::RenameDevice { account, .. }
@@ -1126,6 +1135,7 @@ impl Service {
                 | Command::AddYotoMedia { .. }
                 | Command::DuplicateYotoPlaylist { .. }
                 | Command::DeleteRemote { .. }
+                | Command::SyncBook { .. }
                 | Command::Publish { .. }
         ) {
             Some(self.cloud_mutation.lock().await)
@@ -1796,6 +1806,7 @@ impl Service {
             | Command::PausePreview
             | Command::PreparePreview(_)
             | Command::Export { .. }
+            | Command::SyncBook { .. }
             | Command::Publish { .. }
             | Command::Retry(_)
             | Command::Cancel(_)
@@ -1847,6 +1858,7 @@ impl Service {
             | Command::PreparePreview(_)
             | Command::Export { .. }
             | Command::Backup { .. }
+            | Command::SyncBook { .. }
             | Command::Publish { .. }
             | Command::Resolve { .. }
             | Command::SavePixelArt(_)
@@ -2151,6 +2163,12 @@ impl Service {
                 self.store.export(&a, &destination)?;
                 Ok(Reply::Updated)
             }
+            Command::SyncBook {
+                account,
+                key,
+                title,
+                media,
+            } => self.sync_book(account, key, title, media),
             Command::Publish { account, playlist } => {
                 let mut p = self.playlist(playlist)?;
                 if matches!(&p.origin,DraftOrigin::Existing{base} if base.account!=account) {

@@ -98,12 +98,16 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         let row = &view.search_index[*i];
         let group = groups
             .entry(&row.card.key)
-            .or_insert((&row.card, 0usize, 0.0));
+            .or_insert((&row.card, 0usize, 0.0, None));
+        let media = &view.snapshot.media[*i];
+        if group.3.is_none() && media.icon.is_some() {
+            group.3 = Some(media);
+        }
         group.1 += 1;
         group.2 += row.duration.seconds();
     }
     let mut groups = groups.into_values().collect::<Vec<_>>();
-    groups.sort_by_cached_key(|(card, _, _)| card.title.to_lowercase());
+    groups.sort_by_cached_key(|(card, _, _, _)| card.title.to_lowercase());
     div()
         .id("library-cards")
         .flex_1()
@@ -115,7 +119,7 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 .flex_wrap()
                 .gap(px(16.))
                 .pb(px(24.))
-                .children(groups.into_iter().map(|(card, count, seconds)| {
+                .children(groups.into_iter().map(|(card, count, seconds, icon)| {
                     let key = card.key.clone();
                     let family = theme::family_for(&key);
                     theme::card()
@@ -155,12 +159,11 @@ pub(super) fn grid(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                         ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_center()
-                                .child(theme::thumbnail(&card.key, 72., 16.)),
-                        )
+                        .child(div().flex().justify_center().child(if let Some(m) = icon {
+                            view.media_icon_tile(m.id, m.icon.as_ref(), 72., 16., cx)
+                        } else {
+                            theme::thumbnail(&card.key, 72., 16.)
+                        }))
                 })),
         )
         .into_any_element()
@@ -234,6 +237,8 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     cx,
                 ));
         } else {
+            let sync_key = key.clone();
+            let sync_title = card.title.clone();
             let title = card.title.clone();
             row = row
                 .child(
@@ -242,6 +247,45 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .min_w_0()
                         .flex_1(),
                 )
+                .child(theme::pill(
+                    Button::new("sync-book")
+                        .label("Sync to Yoto")
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let Some(account) = v.snapshot.active_account.clone() else {
+                                v.warn(
+                                    "Connect your Yoto account first, then return to this book."
+                                        .into(),
+                                    cx,
+                                );
+                                v.navigate(Route::Account, cx);
+                                return;
+                            };
+                            // Use the complete book in import order, independent of search and visible rows.
+                            let mut media = vec![];
+                            for r in v.search_index.iter().filter(|r| r.card.key == sync_key) {
+                                let item = &v.snapshot.media[r.index];
+                                let Some(recipe) = library::default_recipe(&v.snapshot, item)
+                                else {
+                                    v.warn("Wait for all files to finish importing.".into(), cx);
+                                    return;
+                                };
+                                media.push((item.id, recipe));
+                            }
+                            v.send(
+                                Command::SyncBook {
+                                    account,
+                                    key: sync_key.clone(),
+                                    title: sync_title.clone(),
+                                    media,
+                                },
+                                cx,
+                            );
+                        })),
+                    Look::Primary,
+                    Height::Small,
+                    false,
+                    cx,
+                ))
                 .child(theme::pill(
                     Button::new("rename-card")
                         .label(label("Rename", "Renommer"))

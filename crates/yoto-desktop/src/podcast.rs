@@ -21,6 +21,7 @@ use yoto_domain::{
 use yoto_infra::{Command, Reply, Session};
 
 struct Episode {
+    artwork: Option<Url>,
     title: String,
     id: String,
     url: Url,
@@ -28,6 +29,7 @@ struct Episode {
 }
 #[derive(Default)]
 struct Feed {
+    artwork: Option<Url>,
     title: String,
     episodes: Vec<Episode>,
     skipped: usize,
@@ -53,6 +55,37 @@ fn title(node: roxmltree::Node<'_, '_>, fallback: &str) -> String {
         .take(Rules::TITLE_MAX)
         .collect()
 }
+fn artwork(node: roxmltree::Node<'_, '_>, base: &Url) -> Option<Url> {
+    node.children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "image")
+        .find_map(|n| {
+            let nested = field(n, "url");
+            let href = n.attribute("href").unwrap_or(&nested).trim();
+            if href.is_empty() {
+                return None;
+            }
+            base.join(href).ok().filter(|u| u.scheme() == "https")
+        })
+}
+
+async fn podcast_icon(
+    service: &Session,
+    url: Url,
+    stop: &AtomicBool,
+) -> Result<yoto_domain::IconReference> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("artwork");
+    download(url, tokio::fs::File::create(&path).await?, 8_000_000, stop).await?;
+    let asset = service
+        .execute(Command::StoreImage {
+            path,
+            pixel_art: true,
+        })
+        .await?
+        .into_asset()?;
+    Ok(yoto_domain::IconReference::Local { asset })
+}
+
 impl Feed {
     fn page(&mut self, xml: &str, base: &Url) -> Result<Option<Url>> {
         let doc = roxmltree::Document::parse_with_options(
@@ -69,6 +102,9 @@ impl Feed {
             .context("Use an RSS feed URL, not a podcast website")?;
         if self.title.is_empty() {
             self.title = title(channel, "Podcast")
+        }
+        if self.artwork.is_none() {
+            self.artwork = artwork(channel, base);
         }
         for item in channel.children().filter(|n| n.has_tag_name("item")) {
             let enclosure = item.children().find(|n| {
@@ -92,6 +128,7 @@ impl Feed {
                 .ok()
                 .map(|d| d.timestamp());
             self.episodes.push(Episode {
+                artwork: artwork(item, base),
                 title: title(item, &format!("Episode {}", self.episodes.len() + 1)),
                 id: if guid.is_empty() {
                     url.to_string()
@@ -406,6 +443,8 @@ pub async fn run(
         .collect();
     let mut items = Vec::new();
     let mut errors = Vec::new();
+    let mut icons = HashMap::new();
+    let mut missing = 0;
     for (i, e) in feed.episodes.into_iter().enumerate() {
         ensure!(
             !stop.load(Ordering::Relaxed),
@@ -424,7 +463,39 @@ pub async fn run(
         )
         .await
         {
-            Ok(m) => items.push(m),
+            Ok(mut m) => {
+                if m.icon.is_none() {
+                    for url in e.artwork.iter().chain(feed.artwork.iter()) {
+                        if !icons.contains_key(url) {
+                            let icon = tokio::time::timeout(
+                                Duration::from_secs(25),
+                                podcast_icon(&service, url.clone(), &stop),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok);
+                            icons.insert(url.clone(), icon);
+                        }
+                        if let Some(icon) = icons.get(url).cloned().flatten() {
+                            if service
+                                .execute(Command::SetMediaIcon {
+                                    media: m.id,
+                                    icon: Some(icon.clone()),
+                                })
+                                .await
+                                .is_ok()
+                            {
+                                m.icon = Some(icon);
+                                break;
+                            }
+                        }
+                    }
+                    if m.icon.is_none() && (e.artwork.is_some() || feed.artwork.is_some()) {
+                        missing += 1;
+                    }
+                }
+                items.push(m);
+            }
             Err(err) => errors.push(format!("{} — {err}", e.title)),
         }
     }
@@ -450,11 +521,28 @@ pub async fn run(
             errors.first().cloned().unwrap_or_default()
         );
     }
+    if missing > 0 {
+        summary += &format!(" · Artwork unavailable for {missing}");
+    }
     Ok(summary)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn feed_and_episode_artwork() -> Result<()> {
+        let mut feed = Feed::default();
+        feed.page(r#"<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><image><url>/cover.jpg</url></image><item><itunes:image href="special.png"/><enclosure url="/audio.mp3"/></item></channel></rss>"#,&Url::parse("https://example.org/shows/feed")?)?;
+        assert_eq!(
+            feed.artwork.unwrap().as_str(),
+            "https://example.org/cover.jpg"
+        );
+        assert_eq!(
+            feed.episodes[0].artwork.as_ref().unwrap().as_str(),
+            "https://example.org/shows/special.png"
+        );
+        Ok(())
+    }
     #[test]
     fn rss_pages_and_dates() -> Result<()> {
         let mut feed = Feed::default();
@@ -498,6 +586,28 @@ mod tests {
         feed.page(std::str::from_utf8(&bytes)?, &base)?;
         feed.order(true);
         assert!(feed.episodes.len() > 1);
+        #[cfg(target_os = "linux")]
+        {
+            let profile = tempfile::tempdir()?;
+            let service = Session::connect(
+                profile.path().join("icons"),
+                yoto_infra::media::Tools::at("/usr/bin".into()),
+                true,
+            )
+            .await?;
+            let cover = feed.artwork.clone().context("RSS artwork missing")?;
+            let yoto_domain::IconReference::Local { asset } =
+                podcast_icon(&service, cover, &AtomicBool::new(false)).await?
+            else {
+                bail!("Missing local artwork")
+            };
+            let art = service
+                .execute(Command::ReadPixelArt(asset))
+                .await?
+                .into_pixel_art()?;
+            assert!(art.pixels.iter().flatten().any(|pixel| pixel[3] > 0));
+            service.shutdown();
+        }
         if let Ok(keyword) = std::env::var("SPOOL_TEST_EPISODE") {
             let entry = feed
                 .episodes
@@ -574,12 +684,36 @@ mod tests {
                     .await??,
             );
         }
+        let file = dir.path().join("cover.png");
+        image::RgbaImage::from_pixel(512, 384, image::Rgba([22, 69, 120, 255])).save(&file)?;
+        let asset = service
+            .execute(Command::StoreImage {
+                path: file,
+                pixel_art: true,
+            })
+            .await?
+            .into_asset()?;
+        let art = service
+            .execute(Command::ReadPixelArt(asset))
+            .await?
+            .into_pixel_art()?;
+        assert_eq!(art.pixels, [[[22, 69, 120, 255]; 16]; 16]);
+        let icon = Some(yoto_domain::IconReference::Local { asset });
+        service
+            .execute(Command::SetMediaIcon {
+                media: items[0].id,
+                icon: icon.clone(),
+            })
+            .await?;
         for name in ["Old", "New"] {
             playlists(&service, name, &items).await?;
             let snapshot = service.snapshot().await?;
             let p = snapshot.playlists.iter().find(|p| p.title == name).unwrap();
             assert_eq!(p.chapters[0].title, name);
             assert_eq!(p.chapters.len(), 2);
+            let old = p.chapters.iter().find(|c| c.title == "Old").unwrap();
+            assert_eq!(old.icon, icon);
+            assert_eq!(old.tracks[0].icon, icon);
             items.reverse();
         }
         assert_eq!(batches(&vec![items[0].clone(); 101])?.len(), 2);

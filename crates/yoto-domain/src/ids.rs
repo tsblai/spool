@@ -16,6 +16,16 @@ macro_rules! local_id {
 local_id!(
     MediaId, AssetId, RecipeId, PlaylistId, ChapterId, TrackId, JobId, LibraryId
 );
+impl PlaylistId {
+    /// A stable UUIDv8 for a book part, distinct from ordinary random playlist IDs.
+    pub fn from_book_digest(hash: [u8; 32]) -> Self {
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&hash[..16]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Self(Uuid::from_bytes(bytes))
+    }
+}
 macro_rules! remote_id {
     ($($name:ident),*) => {$ (
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]

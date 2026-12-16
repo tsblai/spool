@@ -41,7 +41,7 @@ fn has_finished_cut(snapshot: &Snapshot, media: &MediaItem) -> bool {
     })
 }
 /// The version a playlist receives by default: the latest finished cut, else the original.
-fn default_recipe(snapshot: &Snapshot, media: &MediaItem) -> Option<RecipeId> {
+pub(super) fn default_recipe(snapshot: &Snapshot, media: &MediaItem) -> Option<RecipeId> {
     media
         .recipes
         .iter()

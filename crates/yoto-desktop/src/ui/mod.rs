@@ -661,7 +661,17 @@ impl AppView {
                                 };
                             }
                             Reply::Data(value) => {
-                                if let (Some(deleted), Some(kept)) = (
+                                if let Some(n) = value.get("book_queued").and_then(serde_json::Value::as_u64) {
+                                    let pending = value["book_pending"].as_u64().unwrap_or_default();
+                                    let total = &value["book_parts"];
+                                    view.status = if pending > 0 {
+                                        format!("{n} queued · {pending} pending. See Imports and sync again when finished.")
+                                    } else if n == 0 {
+                                        "Already synced to Yoto".into()
+                                    } else {
+                                        format!("Queued {n} of {total} for Yoto · See Imports for progress")
+                                    };
+                                } else if let (Some(deleted), Some(kept)) = (
                                     value.get("deleted").and_then(serde_json::Value::as_u64),
                                     value.get("kept").and_then(serde_json::Value::as_u64),
                                 ) {
@@ -1608,6 +1618,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         | Command::DeviceStatus { .. }
         | Command::SaveDeviceConfig { .. }
         | Command::SaveShortcuts { .. }
+        | Command::SyncBook { .. }
         | Command::Publish { .. }
         | Command::Player { .. }
         | Command::RenameDevice { .. }

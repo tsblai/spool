@@ -42,6 +42,26 @@ with the same title and no album artist. **Other audio** holds untagged files.
 The first launch scans older local imports in the background. A file may
 appear in **Other audio** until its tags have been read.
 
+## Sync a book to Yoto
+
+Sign in, open **Library → Books**, choose a book and click **Sync to Yoto**.
+This queues the full book in import order, including files hidden by search.
+Spool uses each file’s latest finished cut or the original. Check **Imports**
+for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
+
+Spool plans chapter tracks and long recordings before splitting the book into
+numbered playlists. Each part fits 100 tracks, five hours and 500 MB at the
+configured MP3 bitrate. Even a single long file can span multiple playlists.
+Run **Sync to Yoto** again after changing the library. It skips unchanged
+parts and updates the playlists linked to this book and account, including
+after renaming the book. It uses imported audio, so changes to external
+source files require importing them into the library again.
+
+The first book sync creates its own playlists. Existing manually published
+playlists with similar titles stay separate. If fewer parts are needed later,
+surplus Yoto playlists stay available for manual review. A sync can replace
+track edits in linked playlists. Keep independent edits in a separate copy.
+
 ## M4B audiobooks
 
 Choose or drop an unprotected M4B file to add it to **Library → Books**.
@@ -118,10 +138,15 @@ space for large shows. Keep Spool open. Stop leaves completed audio in your
 library. Importing the same URL again reuses episodes by GUID (or enclosure
 URL when there is no GUID) and creates fresh local playlists.
 
+Spool converts episode artwork or the show's fallback image to a 16×16
+Yoto icon. Images must be reachable by HTTPS and at most 8 MB. Existing
+icons are preserved. To fill in missing icons for an older show, import
+the same RSS URL again with the same ad removal setting.
+
 Review the ordered episode titles below the importer. Spool starts another
-numbered playlist before crossing 100 tracks or five hours. One episode over
-five hours needs manual splitting. Publishing is separate. Sign in and choose
-**Send playlist to Yoto** for each playlist you want to upload.
+numbered playlist before crossing 100 tracks or five hours. For very long episodes
+or an entire show, open the library book and use **Sync to Yoto**. Alternatively,
+**Send playlist to Yoto** publishes an individual local playlist separately.
 
 This is a one-time import of the publisher's RSS archive. Some publishers
 expose only recent episodes. Dates determine playback order. Undated items
