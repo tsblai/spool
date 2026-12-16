@@ -204,7 +204,8 @@ pub(super) async fn run(
             m
         };
         linked.push((remote, item.id));
-        if item.title == key {
+        if item.title == key || (item.author.is_empty() && !artist.is_empty()) {
+            let title = if item.title == key { title } else { item.title };
             service
                 .execute(Command::UpdateMedia {
                     media: item.id,

@@ -124,6 +124,7 @@ impl Database {
         id: MediaId,
         original: AssetId,
         album: &AlbumMetadata,
+        title: &str,
         icon: Option<IconReference>,
     ) -> Result<()> {
         let db = self.lock()?;
@@ -140,7 +141,11 @@ impl Database {
         if m.original != original {
             return Ok(());
         }
+        if m.needs_title_scan() && !title.is_empty() {
+            m.title = title.to_owned();
+        }
         let tags = m.album.get_or_insert_with(|| album.clone());
+        tags.title_checked = true;
         if tags.position.is_none() {
             tags.position = album.position;
         }
@@ -865,6 +870,11 @@ impl Database {
             )
             .map_err(storage)?;
         let mut media: MediaItem = decode(&json)?;
+        if media.title != metadata.title
+            && let Some(album) = &mut media.album
+        {
+            album.title_checked = true;
+        }
         media.title = metadata.title.clone();
         media.author = metadata.author.clone();
         media.tags = metadata.tags.clone();

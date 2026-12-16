@@ -285,6 +285,7 @@ impl Tools {
                 .unwrap_or_default()
         };
         let mut album = AlbumMetadata {
+            title_checked: true,
             artwork_checked: false,
             position: Some(album_position(
                 &tag(&[
@@ -313,10 +314,34 @@ impl Tools {
             .and_then(|s| s.to_str())
             .unwrap_or_default();
         let book = ext.eq_ignore_ascii_case("m4b");
-        let mut title = String::new();
+        // Audio stream tags (notably Vorbis/Opus) and container tags share
+        // the same lookup. Keep the RSS title authoritative for podcast enclosures.
+        let enclosure = ext == "audio"
+            && path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| name.starts_with("podcast-"));
+        let title = if enclosure {
+            String::new()
+        } else {
+            tag(&[
+                "title",
+                "TIT2",
+                "INAM",
+                "tracktitle",
+                "track_title",
+                "track title",
+                "©nam",
+            ])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(Rules::TITLE_MAX)
+            .collect()
+        };
         let mut author = String::new();
         if book {
-            title = tag(&["title"]).chars().take(Rules::TITLE_MAX).collect();
             author = tag(&["artist"]).chars().take(Rules::TITLE_MAX).collect();
             if author.is_empty() {
                 author = album.artist.chars().take(Rules::TITLE_MAX).collect();

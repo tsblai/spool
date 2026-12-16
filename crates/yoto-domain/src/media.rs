@@ -37,6 +37,9 @@ pub struct Asset {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AlbumMetadata {
+    /// Older imports used filenames even when the recording had a title.
+    #[serde(default)]
+    pub title_checked: bool,
     /// Avoid reopening older recordings without embedded covers on each launch.
     #[serde(default)]
     pub artwork_checked: bool,
@@ -211,6 +214,15 @@ impl MediaItem {
         format!("{kind}:{}:{name_key}{}", name_key.len(), normalize(artist))
     }
 
+    /// Backfill only unchanged filename defaults. Check again at commit time
+    /// in case the user renamed the track while FFprobe was running.
+    pub fn needs_title_scan(&self) -> bool {
+        let Provenance::LocalFile { name } = &self.provenance;
+        !self.album.as_ref().is_some_and(|a| a.title_checked)
+            && std::path::Path::new(name)
+                .file_stem()
+                .is_some_and(|stem| stem == std::ffi::OsStr::new(&self.title))
+    }
     pub fn podcast(&self) -> bool {
         let Provenance::LocalFile { name } = &self.provenance;
         name.starts_with("podcast-") && name.ends_with(".audio")

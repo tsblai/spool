@@ -309,18 +309,21 @@ pub async fn run(
                 tokio::time::timeout(Duration::from_secs(3600), import_file(&service, &path))
                     .await??
             };
-            if m.title == key {
+            if m.title == key || m.author.is_empty() {
+                if m.title == key {
+                    m.title = t.title.clone();
+                }
                 service
                     .execute(Command::UpdateMedia {
                         media: m.id,
                         metadata: MediaMetadata {
-                            title: t.title.clone(),
+                            title: m.title.clone(),
                             author: title.clone(),
-                            tags: vec![],
+                            tags: m.tags.clone(),
                         },
                     })
                     .await?;
-                m.title = t.title.clone();
+                m.author = title.clone();
             }
             Ok(m)
         }

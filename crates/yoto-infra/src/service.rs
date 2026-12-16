@@ -1018,9 +1018,10 @@ impl Service {
             };
             for item in items.into_iter().filter(|m| {
                 !m.podcast()
-                    && m.album
-                        .as_ref()
-                        .is_none_or(|a| a.position.is_none() || !a.artwork_checked)
+                    && (m.needs_title_scan()
+                        || m.album
+                            .as_ref()
+                            .is_none_or(|a| a.position.is_none() || !a.artwork_checked))
             }) {
                 let scan = service_for_scan.clone();
                 let _ = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -1035,7 +1036,8 @@ impl Service {
                     } else {
                         None
                     };
-                    scan.db.set_album(item.id, item.original, &tags.album, icon)
+                    scan.db
+                        .set_album(item.id, item.original, &tags.album, &tags.title, icon)
                 })
                 .await;
             }

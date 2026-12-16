@@ -51,6 +51,12 @@ folders, ignores non-audio files and symbolic links, and queues each path
 only once per drop. Folder contents enter the queue in natural filename order
 so track 2 precedes track 10. The active library’s managed assets are excluded.
 
+Spool uses the embedded track title when available and falls back to the
+filename for untagged local files. Podcast episodes use their RSS titles.
+On startup, Spool checks older tracks still named after their source files
+in the background. It leaves custom names alone. Sync the book again to send
+updated track titles to Yoto.
+
 Spool converts embedded album artwork to a 16×16 Yoto icon during import.
 It prefers the front cover, preserves the original audio and artwork, and
 reuses identical icons. Older recordings are checked in the background.

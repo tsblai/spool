@@ -2248,6 +2248,8 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
                     "-i",
                     "sine=duration=2",
                     "-metadata",
+                    "title=  Moonlight   Sonata  ",
+                    "-metadata",
                     "album=Midnight Radio",
                     "-metadata",
                     "album_artist=The Satellites",
@@ -2267,13 +2269,18 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
             &ImportSelection::LocalFile { path },
         )
         .unwrap();
+        assert_eq!(m.title, "Moonlight Sonata");
         let album = m.album.as_ref().unwrap();
+        assert!(album.title_checked);
         assert_eq!(album.name, "Midnight Radio");
         assert_eq!(album.artist, "The Satellites");
         assert_eq!(m.album_position().label().as_deref(), Some("2-10"));
         if i == 0 {
+            m.title = "Song 1".into();
             m.album = None;
         } else {
+            m.title = "My own title".into();
+            m.album.as_mut().unwrap().title_checked = false;
             m.album.as_mut().unwrap().position = None;
         }
         service
@@ -2328,6 +2335,13 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
         snap.media
             .iter()
             .all(|m| m.album_position().label().as_deref() == Some("2-10"))
+    );
+    assert_eq!(snap.media[0].title, "Moonlight Sonata");
+    assert_eq!(snap.media[1].title, "My own title");
+    assert!(
+        snap.media
+            .iter()
+            .all(|m| m.album.as_ref().unwrap().title_checked)
     );
     assert_eq!(snap.library_names["album:test"], "Night music");
     assert_eq!(snap.library_names[&book_author_key(&key)], "Alice");

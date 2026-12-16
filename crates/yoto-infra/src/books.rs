@@ -107,6 +107,7 @@ impl Service {
                 }
                 m.album
                     .get_or_insert_with(|| AlbumMetadata {
+                        title_checked: false,
                         artwork_checked: false,
                         position: None,
                         name: String::new(),
