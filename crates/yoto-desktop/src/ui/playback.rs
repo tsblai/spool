@@ -81,27 +81,30 @@ impl AppView {
         let key = p.media.library_key();
         let mut bar = div()
             .flex()
-            .flex_shrink_0()
+            .w_full()
+            .max_w(px(580.))
+            .h(px(WIDGET_HEIGHT))
+            .rounded(px(WIDGET_RADIUS))
             .items_center()
-            .gap(px(8.))
-            .px(px(18.))
-            .py(px(10.))
+            .gap(px(5.))
+            .px(px(12.))
             .bg(theme::c(theme::SURFACE))
-            .border_t_2()
-            .border_color(theme::c(theme::DIVIDER))
-            .child(self.media_icon_tile(id, p.media.icon.as_ref(), 42., 10., cx))
+            .child(self.media_icon_tile(id, p.media.icon.as_ref(), 34., 9., cx))
             .child(
                 div()
                     .id("return-to-book")
                     .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .child(theme::heading(p.media.title.clone(), 15.).truncate())
-                    .child(theme::meta(format!(
-                        "{} / {}",
-                        wording::position_text(elapsed),
-                        wording::position_text(range.duration().seconds())
-                    )))
+                    .child(theme::heading(p.media.title.clone(), 14.).truncate())
+                    .child(
+                        theme::meta(format!(
+                            "{} / {}",
+                            wording::position_text(elapsed),
+                            wording::position_text(range.duration().seconds())
+                        ))
+                        .text_size(px(12.)),
+                    )
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.navigate(Route::Library, cx);
                         v.browse(Some(key.clone()), cx);
@@ -118,7 +121,7 @@ impl AppView {
                         cx.listener(move |v, _, window, cx| v.step_track(offset, window, cx)),
                     ),
                 Look::Ghost,
-                36.,
+                30.,
                 busy || neighbor(&player.queue, id, offset).is_none(),
                 cx,
             )
@@ -134,7 +137,7 @@ impl AppView {
                         target.update(cx, |v, cx| v.seek(v.cursor_seconds + delta, cx))
                     }),
                 Look::Ghost,
-                42.,
+                36.,
                 busy,
                 cx,
             )
@@ -153,7 +156,7 @@ impl AppView {
                 .loading(busy)
                 .on_click(move |_, _, cx| target.update(cx, |v, cx| v.toggle_play(cx))),
             Look::Solid(&theme::MINT),
-            44.,
+            38.,
             busy,
             cx,
         );
@@ -172,8 +175,8 @@ impl AppView {
         Some(
             bar.child(
                 div()
-                    .flex_1()
-                    .min_w(px(80.))
+                    .w(px(106.))
+                    .flex_shrink_0()
                     .child(Slider::new(&p.cursor).bg(theme::c(theme::MINT.accent))),
             )
             .child(theme::round(
@@ -183,7 +186,7 @@ impl AppView {
                     .accessibility_label("Stop")
                     .on_click(move |_, _, cx| target.update(cx, |p, cx| p.stop(cx))),
                 Look::Soft(&theme::PEACH),
-                36.,
+                30.,
                 false,
                 cx,
             ))

@@ -1420,14 +1420,26 @@ impl Render for AppView {
         };
         frame
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(nav)
-                    .child(div().flex_1().min_w_0().h_full().child(body)),
+                div().flex().flex_1().min_h_0().child(nav).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_1().min_h_0().w_full().child(body))
+                        .children(self.player_bar(cx).map(|player| {
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .justify_end()
+                                .px(px(WIDGET_INSET))
+                                .pt(px(6.))
+                                .pb(px(WIDGET_BOTTOM))
+                                .child(player)
+                        })),
+                ),
             )
-            .children(self.player_bar(cx))
             .child(
                 div()
                     .flex()
@@ -1492,6 +1504,12 @@ fn book_count(index: &[SearchRow]) -> usize {
         .collect::<std::collections::HashSet<_>>()
         .len()
 }
+
+// Keep the account and player aligned above the status bar.
+const WIDGET_HEIGHT: f32 = 58.;
+const WIDGET_RADIUS: f32 = 16.;
+const WIDGET_BOTTOM: f32 = 18.;
+const WIDGET_INSET: f32 = 16.;
 
 fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
     use gpui_kit::component::{
@@ -1607,8 +1625,8 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
         )
         .accessibility_label(format!("{name} · {state}"))
         .bg(theme::c(theme::SURFACE))
-        .rounded(ButtonRounded::Size(px(16.)))
-        .h(px(58.))
+        .rounded(ButtonRounded::Size(px(WIDGET_RADIUS)))
+        .h(px(WIDGET_HEIGHT))
         .px(px(12.))
         .w_full()
         .child(
@@ -1678,9 +1696,9 @@ fn sidebar(view: &AppView, cx: &mut Context<AppView>) -> Div {
         .flex_shrink_0()
         .h_full()
         .bg(theme::c(theme::SAND))
-        .px(px(16.))
+        .px(px(WIDGET_INSET))
         .pt(px(24.))
-        .pb(px(18.))
+        .pb(px(WIDGET_BOTTOM))
         .flex()
         .flex_col()
         .gap(px(6.))
