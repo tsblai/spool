@@ -993,12 +993,27 @@ pub(super) fn icon_image(
     previews: &BTreeMap<AssetId, PixelArt>,
     parent: &AppView,
     size: f32,
-    cx: &App,
+    radius: f32,
 ) -> AnyElement {
     match icon {
         IconReference::Local { asset } => previews
             .get(asset)
-            .map(|art| thumbnail(art, size / 16., cx))
+            .map(|art| {
+                let key = (format!("local:{asset}").into(), 8);
+                let mut cache = CRISP.lock().unwrap_or_else(|e| e.into_inner());
+                let image = cache.entry(key).or_insert_with(|| {
+                    // GPUI RenderImage stores BGRA. Keep the original 16x16 Yoto pixels intact.
+                    let pixels = image::RgbaImage::from_fn(128, 128, |x, y| {
+                        let [r, g, b, a] = art.pixels[y as usize / 8][x as usize / 8];
+                        image::Rgba([b, g, r, a])
+                    });
+                    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+                });
+                img(image.clone())
+                    .size(px(size))
+                    .rounded(px(radius))
+                    .into_any_element()
+            })
             .unwrap_or_else(|| div().size(px(size)).into_any_element()),
         IconReference::Yoto { account, media } => {
             match parent
@@ -1006,7 +1021,9 @@ pub(super) fn icon_image(
                 .url(media)
                 .filter(|_| parent.snapshot.active_account.as_ref() == Some(account))
             {
-                Some(url) => crisp_icon(url.clone(), size).into_any_element(),
+                Some(url) => crisp_icon(url.clone(), size)
+                    .rounded(px(radius))
+                    .into_any_element(),
                 None => div()
                     .size(px(size))
                     .flex()
@@ -1105,15 +1122,15 @@ impl AppView {
         icon: Option<&IconReference>,
         size: f32,
         radius: f32,
-        cx: &App,
+        _cx: &App,
     ) -> Div {
         match icon {
             Some(icon) => theme::icon_frame(&id.to_string(), size, radius).child(icon_image(
                 icon,
                 &self.icon_previews,
                 self,
-                (size * 0.66).round(),
-                cx,
+                size,
+                radius,
             )),
             None => theme::empty_icon_slot(size, radius, false),
         }

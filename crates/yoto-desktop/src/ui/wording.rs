@@ -192,17 +192,17 @@ pub mod labels {
             RemoteCollection::Icons => tr!("Icônes"),
         }
     }
-    pub fn playlist_sync(state: &PlaylistSyncState) -> &'static str {
-        match state {
+    pub fn playlist_sync(state: &PlaylistSyncState) -> Option<&'static str> {
+        Some(match state {
             PlaylistSyncState::LocalOnly => tr!("Sur cet ordinateur"),
-            PlaylistSyncState::CloudOnly | PlaylistSyncState::Synced => tr!("Dans votre compte"),
+            PlaylistSyncState::CloudOnly | PlaylistSyncState::Synced => return None,
             PlaylistSyncState::Modified => tr!("Modification à confirmer"),
             PlaylistSyncState::Publishing => tr!("Envoi en cours…"),
             PlaylistSyncState::AuthenticationRequired => tr!("Reconnectez votre compte Yoto"),
             PlaylistSyncState::Conflict => tr!("Modifiée ailleurs · à vérifier"),
             PlaylistSyncState::Uncertain => tr!("Publication à vérifier"),
             PlaylistSyncState::Failed { .. } => tr!("Envoi échoué · voir les détails"),
-        }
+        })
     }
     pub fn player_command(command: &PlayerCommand) -> &'static str {
         match command {
@@ -291,9 +291,6 @@ pub mod autosave {
     /// Tags on the tracks while the playlist is being written, and once it is.
     pub fn track_sending() -> &'static str {
         tr!("Envoi en cours…")
-    }
-    pub fn track_on_yoto() -> &'static str {
-        tr!("Dans votre compte")
     }
     /// While media are added on Yoto.
     pub fn writing() -> &'static str {

@@ -61,19 +61,18 @@ impl SyncState {
             Self::OnYoto
         }
     }
-    fn track_label(self) -> &'static str {
+    fn track_label(self) -> Option<&'static str> {
         match self {
-            Self::Sending => text::track_sending(),
-            Self::ToCheck => text::to_check(),
-            Self::Unsaved => text::unsaved(),
-            // A failed write leaves the tracks as Yoto holds them.
-            Self::OnYoto | Self::Failed => text::track_on_yoto(),
+            Self::Sending => Some(text::track_sending()),
+            Self::ToCheck | Self::Unsaved => Some(self.playlist_label()),
+            Self::OnYoto | Self::Failed => None,
         }
     }
     fn playlist_label(self) -> &'static str {
         match self {
             Self::Sending => text::saving(),
-            Self::ToCheck | Self::Unsaved => self.track_label(),
+            Self::ToCheck => text::to_check(),
+            Self::Unsaved => text::unsaved(),
             Self::OnYoto => text::saved(),
             Self::Failed => text::send_failed(),
         }
@@ -1595,7 +1594,7 @@ impl PlaylistEditor {
                     IconReference::Local { .. } | IconReference::Yoto { .. } => &self.icon_previews,
                 };
                 theme::icon_frame(seed, 48., 14.)
-                    .child(pixelart::icon_image(icon, previews, parent, 32., cx))
+                    .child(pixelart::icon_image(icon, previews, parent, 48., 14.))
             }
             (Some(_), None) | (None, _) => theme::empty_icon_slot(48., 14., true),
         }
@@ -2112,9 +2111,9 @@ impl PlaylistEditor {
                                     .child(theme::meta(meta).pl(px(8.))),
                             )
                             .children(grouping.then(|| drop_hint(tr!("Regrouper"))))
-                            .child({
+                            .children({
                                 let state = self.track_sync(&track.media, snapshot, state);
-                                theme::tag(state.track_label(), state.family())
+                                state.track_label().map(|label|theme::tag(label, state.family()))
                             })
                             .children(playable.map(|(recipe, media)| {
                                 let playing = self.previewing == Some(recipe);
@@ -3749,9 +3748,11 @@ impl Render for PlaylistEditor {
                                     .child(format!("{}", index + 1)),
                             )
                             .child(theme::heading(track.title.clone(), 17.).flex_1().truncate())
-                            .child({
+                            .children({
                                 let state = self.track_sync(&track.media, &snapshot, state);
-                                theme::tag(state.track_label(), state.family())
+                                state
+                                    .track_label()
+                                    .map(|label| theme::tag(label, state.family()))
                             }),
                     );
                 }
@@ -4150,14 +4151,18 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                             let loading = view.opening_playlist.as_ref()
                                 == Some(&(target.account.clone(), target.card.clone()));
                             let meta = if loading {
-                                tr!("Ouverture…").to_owned()
+                                Some(tr!("Ouverture…").to_owned())
                             } else {
                                 match (&row.state, row.tracks) {
-                                    (PlaylistSyncState::Synced, Some(0)) => tr!("Vide").into(),
-                                    (PlaylistSyncState::Synced, Some(n)) => {
-                                        trn!("{count} piste", "{count} pistes", n)
+                                    (PlaylistSyncState::Synced, Some(0)) => {
+                                        Some(tr!("Vide").into())
                                     }
-                                    (state, _) => wording::labels::playlist_sync(state).into(),
+                                    (PlaylistSyncState::Synced, Some(n)) => {
+                                        Some(trn!("{count} piste", "{count} pistes", n))
+                                    }
+                                    (state, _) => {
+                                        wording::labels::playlist_sync(state).map(str::to_owned)
+                                    }
                                 }
                             };
                             let surface = if selected {
@@ -4186,7 +4191,10 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                         .hover(theme::c(theme::SURFACE))
                                         .active(theme::c(theme::SAND)),
                                 )
-                                .accessibility_label(format!("{} · {meta}", row.title))
+                                .accessibility_label(meta.as_ref().map_or_else(
+                                    || row.title.clone(),
+                                    |m| format!("{} · {m}", row.title),
+                                ))
                                 .toggled(selected)
                                 .bg(surface)
                                 .rounded(ButtonRounded::Size(px(16.)))
@@ -4221,13 +4229,16 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                                         .truncate()
                                                         .child(row.title.clone()),
                                                 )
-                                                .child(theme::meta(meta).text_size(px(12.))),
+                                                .children(
+                                                    meta.map(|m| theme::meta(m).text_size(px(12.))),
+                                                ),
                                         ),
                                 )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     open_remote(v, target.account.clone(), target.card.clone(), cx)
                                 }));
                             div()
+                                .w_full()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
@@ -4238,7 +4249,14 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                 } else {
                                     item
                                 }))
-                                .child(download)
+                                .child(
+                                    div()
+                                        .w(px(36.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .justify_end()
+                                        .child(download),
+                                )
                         })
                         .collect()
                 },
@@ -4550,7 +4568,11 @@ mod parent_input_tests {
         assert_eq!(SyncState::of(false, false, false), SyncState::OnYoto);
         assert_eq!(SyncState::Sending.playlist_label(), "Enregistrement…");
         assert_eq!(SyncState::OnYoto.playlist_label(), "Synchronisé");
-        assert_eq!(SyncState::OnYoto.track_label(), "Dans votre compte");
+        assert_eq!(SyncState::OnYoto.track_label(), None);
+        assert_eq!(
+            SyncState::Sending.track_label(),
+            Some(super::text::track_sending())
+        );
     }
 }
 

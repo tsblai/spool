@@ -2740,10 +2740,6 @@ msgid "Sur cet ordinateur"
 msgstr "Sur cet ordinateur"
 
 #: src/ui/wording.rs
-msgid "Dans votre compte"
-msgstr "Dans votre compte"
-
-#: src/ui/wording.rs
 msgid "Modification à confirmer"
 msgstr "Modification à confirmer"
 

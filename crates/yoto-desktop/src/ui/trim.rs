@@ -1530,7 +1530,7 @@ impl TrimPanel {
                 (Some(icon), Some(parent)) => {
                     let parent = parent.read(cx);
                     theme::icon_frame(&self.media.id.to_string(), 96., 22.).child(
-                        pixelart::icon_image(icon, &parent.icon_previews, parent, 64., cx),
+                        pixelart::icon_image(icon, &parent.icon_previews, parent, 96., 22.),
                     )
                 }
                 (Some(_), None) | (None, _) => theme::empty_icon_slot(96., 22., true),
