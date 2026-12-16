@@ -36,8 +36,8 @@ pub struct Track {
     #[serde(rename = "events", skip_serializing_if = "Option::is_none")]
     pub events: Option<Box<models::TrackEvents>>,
 
-    #[serde(rename = "fileSize")]
-    pub file_size: i64,
+    #[serde(rename = "fileSize", skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<i64>,
 
     #[serde(rename = "format")]
     pub format: models::AudioFormat,
@@ -64,7 +64,6 @@ pub struct Track {
 impl Track {
     pub fn new(
         duration: f64,
-        file_size: i64,
         format: models::AudioFormat,
         key: String,
         title: String,
@@ -78,7 +77,7 @@ impl Track {
             display: None,
             duration,
             events: None,
-            file_size,
+            file_size: None,
             format,
             key,
             overlay_label: None,

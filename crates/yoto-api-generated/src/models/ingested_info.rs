@@ -22,8 +22,8 @@ pub struct IngestedInfo {
     #[serde(rename = "duration")]
     pub duration: f64,
 
-    #[serde(rename = "fileSize")]
-    pub file_size: i64,
+    #[serde(rename = "fileSize", skip_serializing_if = "Option::is_none")]
+    pub file_size: Option<i64>,
 
     #[serde(rename = "format")]
     pub format: models::AudioFormat,
@@ -33,14 +33,13 @@ impl IngestedInfo {
     pub fn new(
         channels: models::AudioChannels,
         duration: f64,
-        file_size: i64,
         format: models::AudioFormat,
     ) -> IngestedInfo {
         IngestedInfo {
             extra: std::collections::BTreeMap::new(),
             channels,
             duration,
-            file_size,
+            file_size: None,
             format,
         }
     }

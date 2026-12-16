@@ -3306,7 +3306,7 @@ impl Service {
                         account: account.clone(),
                         recipe: track.recipe,
                         digest: track.asset.sha256,
-                        info: ingested.audio_info()?,
+                        info: ingested.audio_info(track.asset.bytes)?,
                         media: ingested.media,
                     };
                     service.db.put(Table::Mapping, &track.key, &mapping)?;

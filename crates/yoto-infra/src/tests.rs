@@ -2315,3 +2315,26 @@ async fn library_album_tags_backfill_and_rename_survive_restart() {
     assert!(service.snapshot().unwrap().library_names.is_empty());
     drop(service);
 }
+
+#[test]
+fn missing_yoto_file_sizes() {
+    let account = AccountId::new("owner").unwrap();
+    let mut doc = labelled_card(false);
+    let chapters = &mut doc["content"]["chapters"];
+    chapters[0]["tracks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("fileSize");
+    chapters[1]["tracks"][0]["fileSize"] = serde_json::Value::Null;
+    let p = crate::api::read_playlist(&doc, &account).unwrap();
+    let out = crate::api::write_playlist(&p, &account, &[], &Default::default(), None).unwrap();
+    let chapters = &out["content"]["chapters"];
+    assert!(chapters[0]["tracks"][0].get("fileSize").is_none());
+    assert!(chapters[0].get("fileSize").is_none());
+    assert!(out["metadata"]["media"].get("fileSize").is_none());
+    assert_eq!(chapters[1]["tracks"][0]["fileSize"], 500);
+    let response: yoto_api_generated::models::TranscodedUploadResponse = serde_json::from_value(serde_json::json!({"transcode":{"transcodedSha256":"media","transcodedInfo":{"duration":3.0,"channels":"stereo","format":"mp3"}}})).unwrap();
+    let audio: crate::api::Ingested =
+        serde_json::from_value(serde_json::to_value(response.transcode).unwrap()).unwrap();
+    assert_eq!(audio.audio_info(456).unwrap().bytes, 456);
+}

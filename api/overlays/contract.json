@@ -79,7 +79,6 @@
       "type": "object",
       "required": [
         "duration",
-        "fileSize",
         "channels",
         "format"
       ],
@@ -211,8 +210,7 @@
         "trackUrl",
         "format",
         "type",
-        "duration",
-        "fileSize"
+        "duration"
       ],
       "x-preserve-extra": true
     },

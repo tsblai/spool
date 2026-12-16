@@ -59,7 +59,7 @@ pub struct Ingested {
 pub struct IngestedInfo {
     pub duration: f64,
     #[serde(rename = "fileSize")]
-    pub bytes: u64,
+    pub bytes: Option<u64>,
     pub channels: AudioChannels,
     pub format: AudioFormat,
 }
@@ -71,14 +71,14 @@ pub enum Ingestion {
     Failed(crate::transcode::Progress),
 }
 impl Ingested {
-    pub fn audio_info(&self) -> Result<AudioInfo> {
+    pub fn audio_info(&self, uploaded_bytes: u64) -> Result<AudioInfo> {
         let channels = match self.info.channels {
             AudioChannels::Mono => 1,
             AudioChannels::Stereo => 2,
         };
         Ok(AudioInfo {
             duration: MediaTime::from_seconds(self.info.duration)?,
-            bytes: self.info.bytes,
+            bytes: self.info.bytes.unwrap_or(uploaded_bytes),
             codec: self.info.format.wire().into(),
             sample_rate: Rules::SAMPLE_RATE,
             channels,
@@ -965,7 +965,19 @@ pub fn read_playlist(document: &Value, account: &AccountId) -> Result<Playlist> 
                         media: YotoMediaId::new(remote)?,
                         info: AudioInfo {
                             duration: MediaTime::from_seconds(t.duration)?,
-                            bytes: t.file_size.try_into().map_err(storage)?,
+                            // Zero denotes an unknown remote size. Omit incomplete totals on write.
+                            bytes: t
+                                .file_size
+                                .or_else(|| {
+                                    if c.tracks.len() == 1 {
+                                        c.file_size
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or_default()
+                                .try_into()
+                                .map_err(storage)?,
                             codec: t.format.wire().into(),
                             sample_rate: Rules::SAMPLE_RATE,
                             channels: match t.channels.unwrap_or(AudioChannels::Stereo) {
@@ -1226,7 +1238,6 @@ pub fn write_playlist(
             let mut track = preserve(
                 wire::Track::new(
                     track_duration,
-                    track_bytes,
                     format,
                     t.key.to_string(),
                     t.title.clone(),
@@ -1235,6 +1246,9 @@ pub fn write_playlist(
                 ),
                 &t.extra,
             )?;
+            if channels.is_none() || track_bytes != 0 {
+                track.file_size = Some(track_bytes);
+            }
             track.channels = channels;
             if let Some(labels) = &labels {
                 track.overlay_label = labels.track(
@@ -1257,7 +1271,11 @@ pub fn write_playlist(
             &c.extra,
         )?;
         chapter.duration = Some(chapter_duration);
-        chapter.file_size = Some(chapter_bytes);
+        chapter.file_size = chapter
+            .tracks
+            .iter()
+            .all(|t| t.file_size.is_some())
+            .then_some(chapter_bytes);
         if let Some(labels) = &labels {
             chapter.overlay_label = labels.chapter(&c.key, ci + 1, chapter.overlay_label.take());
         }
@@ -1310,7 +1328,11 @@ pub fn write_playlist(
         .take()
         .unwrap_or_else(|| Box::new(wire::MetadataMedia::new()));
     total.duration = Some(duration as f64 / 1_000_000.);
-    total.file_size = Some(bytes.try_into().map_err(storage)?);
+    total.file_size = content
+        .chapters
+        .iter()
+        .all(|c| c.file_size.is_some())
+        .then_some(bytes.try_into().map_err(storage)?);
     metadata.media = Some(total);
     let mut card = preserve(wire::Card::new(content, p.title.clone()), &p.extra)?;
     card.metadata = Some(Box::new(metadata));
