@@ -164,6 +164,17 @@ async fn blocked_provider_encoder_and_preview_allow_controls_and_cancel_descenda
         })
         .await
     });
+    // Linux must start without invoking the blocked FFmpeg PCM decoder.
+    #[cfg(target_os = "linux")]
+    {
+        tokio::time::timeout(std::time::Duration::from_secs(5), first)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!descendant.exists());
+    }
+    #[cfg(not(target_os = "linux"))]
     tokio::time::timeout(std::time::Duration::from_secs(STEP), async {
         while !descendant.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await
@@ -192,6 +203,7 @@ async fn blocked_provider_encoder_and_preview_allow_controls_and_cancel_descenda
             "{error}"
         );
     }
+    #[cfg(not(target_os = "linux"))]
     assert!(matches!(
         tokio::time::timeout(std::time::Duration::from_secs(STEP), first)
             .await

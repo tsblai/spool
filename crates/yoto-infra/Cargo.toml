@@ -40,7 +40,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSURL"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer"] }
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "linux")))'.dependencies]
 rodio = { version = "=0.23.0", default-features = false, features = ["playback", "wav"] }
 [dev-dependencies]
 rodio = { version = "=0.23.0", default-features = false, features = ["wav"] }

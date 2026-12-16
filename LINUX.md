@@ -10,7 +10,7 @@ and an unlocked Secret Service provider such as GNOME Keyring. Install rustup
 and the build dependencies. Cargo uses the version in rust-toolchain.toml.
 
 ```sh
-sudo apt install build-essential cmake clang pkg-config perl python3 python3-mutagen git ffmpeg libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
+sudo apt install build-essential cmake clang pkg-config perl python3 python3-mutagen git ffmpeg python3-gi python3-gst-1.0 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pulseaudio libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-xkb-dev
 git clone -b linux https://github.com/tsblai/spool.git
 cd spool
 git remote add upstream https://github.com/damione1/spool.git
@@ -262,3 +262,10 @@ without changing the source artist, podcast identity or Yoto playlist.
 Right-click a file in **Files** or inside a book and choose **Rename file**.
 Enter a title without the extension. Spool manages its own filenames and
 leaves the original source file alone.
+
+## Local playback
+
+Linux previews use GStreamer playbin through a persistent, isolated Python
+worker. Spool verifies the source and decrypts it when needed, then GStreamer
+decodes only as playback progresses. The same temporary source is reused for
+seeks. FFmpeg remains required for imports and audio processing.

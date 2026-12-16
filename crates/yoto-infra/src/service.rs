@@ -2252,7 +2252,7 @@ impl Service {
                 let m = self.media(media)?;
                 let a = self.asset(m.original)?;
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                self.decoded_preview(&a, m.info.duration, &cancel)?;
+                self.prepared_preview(&a, m.info.duration, &cancel)?;
                 Ok(Reply::Updated)
             }
             Command::PreviewStatus => Ok(Reply::Data(
@@ -2601,8 +2601,8 @@ impl Service {
         self.preview.send(PreviewCommand::Stop).map_err(storage)
     }
     /// Play `trim` of `asset`, a file lasting `duration`, as `media`; positions are
-    /// reported from `origin`, the time of the media at the start of the file. The asset
-    /// is decoded once, so every preview of it after the first starts at once.
+    /// reported from `origin`, the time of the media at the start of the file. The prepared file
+    /// is shared across seeks.
     fn play_preview(
         &self,
         media: MediaId,
@@ -2619,11 +2619,11 @@ impl Service {
             }
             // A sound that keeps playing while the next one starts at once is replaced
             // in one step; one that would play on through a decode is stopped first.
-            if !self.preview_decoded_for(asset.id)? {
+            if !self.preview_ready_for(asset.id)? {
                 self.preview.send(PreviewCommand::Stop).map_err(storage)?;
             }
         }
-        let lease = self.decoded_preview(asset, duration, &cancel)?;
+        let lease = self.prepared_preview(asset, duration, &cancel)?;
         let (reply, receive) = std::sync::mpsc::channel();
         {
             // The generation check and enqueue share Stop/new-preview's lock. A stale
@@ -2653,7 +2653,7 @@ impl Service {
             }
         }
     }
-    fn preview_decoded_for(&self, asset: AssetId) -> Result<bool> {
+    fn preview_ready_for(&self, asset: AssetId) -> Result<bool> {
         Ok(self
             .preview_cache
             .lock()
@@ -2661,12 +2661,12 @@ impl Service {
             .as_ref()
             .is_some_and(|cached| cached.asset == asset))
     }
-    /// The whole of `asset` decoded to playable PCM: the copy kept from an earlier
+    /// The verified source on Linux, or decoded PCM elsewhere: the copy kept from an earlier
     /// preview, or a fresh decode that the following previews then share. One decode runs
     /// at a time: a request for the asset being decoded waits for it, one for another
     /// asset abandons it and takes its turn. `cancel` gives up the wait, or the decode
     /// this call runs.
-    fn decoded_preview(
+    fn prepared_preview(
         &self,
         asset: &Asset,
         duration: MediaTime,
@@ -2699,7 +2699,7 @@ impl Service {
                 cancel: cancel.clone(),
             });
             drop(decoding);
-            let result = self.decode_preview(asset, duration, cancel);
+            let result = self.prepare_preview_file(asset, duration, cancel);
             {
                 let mut decoding = self.preview_decode.lock().map_err(storage)?;
                 decoding.take();
@@ -2714,7 +2714,17 @@ impl Service {
             return result;
         }
     }
-    fn decode_preview(
+    #[cfg(target_os = "linux")]
+    fn prepare_preview_file(
+        &self,
+        asset: &Asset,
+        _duration: MediaTime,
+        _cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Arc<Lease>> {
+        self.store.materialize(asset).map(Arc::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn prepare_preview_file(
         &self,
         asset: &Asset,
         duration: MediaTime,
@@ -3770,9 +3780,15 @@ impl Playback {
         self.paused = false;
     }
 }
+#[cfg(target_os = "linux")]
+#[path = "gst_player.rs"]
+mod gst_player;
+#[cfg(target_os = "linux")]
+use gst_player::Playback;
+
 /// Where previews play: a rodio player on the OS default output, reopened when that output
 /// changes between plays.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 #[derive(Default)]
 struct Playback {
     output: Option<PreviewOutput>,
@@ -3780,7 +3796,7 @@ struct Playback {
     /// Seconds into the file where the player's own count starts.
     offset: f64,
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl Playback {
     /// Starts `path` at `at` seconds: the decoder is moved there before the player takes
     /// it, so the player counts from that point.
@@ -3829,13 +3845,13 @@ impl Playback {
 }
 /// A sink on the OS default output, with the device it was opened on and whether its stream
 /// has reported an error since.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 struct PreviewOutput {
     sink: rodio::MixerDeviceSink,
     device: rodio::Device,
     failed: Arc<std::sync::atomic::AtomicBool>,
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl PreviewOutput {
     /// `current` while it still plays to the default device and has not failed, otherwise a
     /// sink opened on today's default: a headset put on or taken off since the last preview
@@ -3880,7 +3896,7 @@ impl PreviewOutput {
 /// About 50 ms of audio per buffer, as rodio aims for, rounded to a power of two and kept
 /// within what the device accepts; the OS picks when the device does not say. Rodio's own
 /// choice ignores the range, which some headsets refuse.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn output_buffer_size(
     sample_rate: u32,
     supported: &rodio::cpal::SupportedBufferSize,
@@ -4010,6 +4026,9 @@ fn preview_loop(
                     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         return Err(Failure::Cancelled);
                     }
+                    #[cfg(target_os = "linux")]
+                    playback.start(lease.path(), trim.start().seconds(), trim.end().seconds())?;
+                    #[cfg(not(target_os = "linux"))]
                     playback.start(lease.path(), trim.start().seconds())?;
                     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         playback.stop();
@@ -4188,7 +4207,7 @@ mod tests {
         assert_eq!(preview_poll(Some(29.96), true, end), beat);
         assert_eq!(preview_poll(None, false, end), beat);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     #[test]
     fn preview_buffer_stays_within_what_the_output_device_accepts() {
         use rodio::cpal::{BufferSize, SupportedBufferSize};

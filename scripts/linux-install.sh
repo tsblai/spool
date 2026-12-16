@@ -3,6 +3,15 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 /usr/bin/python3 -I -c "import mutagen" || { echo "Install python3-mutagen to edit Album tags." >&2; exit 1; }
+/usr/bin/python3 -I - <<'PYGST' || { echo "Install the GStreamer packages listed in LINUX.md." >&2; exit 1; }
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+for name in ("playbin", "autoaudiosink", "avdec_aac", "mpg123audiodec", "qtdemux"):
+    if not Gst.ElementFactory.find(name):
+        raise SystemExit("Missing GStreamer plugin " + name)
+PYGST
 for tool in /usr/bin/ffmpeg /usr/bin/ffprobe; do
     test -x "$tool" || { echo "Missing $tool. Install ffmpeg." >&2; exit 1; }
 done
