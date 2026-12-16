@@ -174,6 +174,11 @@ pub enum Command {
     LivePlayers(AccountId),
     RefreshDevices(AccountId),
     RefreshIcons(AccountId),
+    LinkDownload {
+        account: AccountId,
+        card: CardId,
+        tracks: Vec<(String, MediaId)>,
+    },
     PlayableCard {
         account: AccountId,
         card: CardId,
@@ -1147,6 +1152,7 @@ impl Service {
             | Command::RefreshIcons(a)
             | Command::FamilyImages(a) => Some(a.clone()),
             Command::StoreIconCover { account, .. }
+            | Command::LinkDownload { account, .. }
             | Command::PlayableCard { account, .. }
             | Command::RadioTracks { account, .. }
             | Command::CreateStation { account, .. }
@@ -1617,6 +1623,15 @@ impl Service {
                 media,
                 collection,
             } => self.store_icon_cover(&account, &media, collection).await,
+            Command::LinkDownload {
+                account,
+                card,
+                tracks,
+            } => {
+                let token = self.auth.access(&account, Scope::UserContentView).await?;
+                let document = self.api.card(&token, &card).await?;
+                self.link_download(account, card, tracks, document)
+            }
             Command::PlayableCard { account, card } => {
                 let token = self.auth.access(&account, Scope::UserContentView).await?;
                 let original = self.api.card(&token, &card).await?;
@@ -2247,6 +2262,7 @@ impl Service {
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::LinkDownload { .. }
             | Command::PlayableCard { .. }
             | Command::RadioTracks { .. }
             | Command::CreateStation { .. }
@@ -2813,6 +2829,7 @@ impl Service {
             | Command::RefreshDevices(_)
             | Command::RefreshIcons(_)
             | Command::StoreIconCover { .. }
+            | Command::LinkDownload { .. }
             | Command::PlayableCard { .. }
             | Command::RadioTracks { .. }
             | Command::CreateStation { .. }

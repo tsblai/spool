@@ -219,6 +219,9 @@ impl PlaylistSyncState {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Playlist {
+    /// Local book identity when an already-opened cloud playlist is downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_book: Option<PlaylistId>,
     pub id: PlaylistId,
     pub title: String,
     pub metadata: Metadata,
@@ -254,6 +257,7 @@ impl Playlist {
     pub fn new(title: String) -> Result<Self> {
         Rules::title(&title)?;
         Ok(Self {
+            downloaded_book: None,
             id: PlaylistId::new(),
             title,
             metadata: Metadata::empty(),
@@ -463,6 +467,7 @@ impl Playlist {
     /// Retain local entity identities when a new authoritative document is read.
     /// Track wire keys are compared only within their chapter namespace.
     pub fn retain_ids_from(&mut self, previous: &Self) {
+        self.downloaded_book = previous.downloaded_book;
         self.id = previous.id;
         for chapter in &mut self.chapters {
             if let Some(old) = previous
@@ -486,6 +491,7 @@ impl Playlist {
     pub fn duplicate(&self) -> Result<Self> {
         let mut p = self.clone();
         p.id = PlaylistId::new();
+        p.downloaded_book = None;
         p.origin = DraftOrigin::New;
         p.revision = Revision(1);
         p.title = format!("{} (copie)", self.title);

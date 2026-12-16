@@ -7,8 +7,14 @@ use std::collections::BTreeSet;
 impl Snapshot {
     /// Confirm whole books against the selected account, independent of search filters.
     pub fn synced_book_keys(&self) -> BTreeSet<String> {
+        self.synced_books().into_keys().collect()
+    }
+    pub fn synced_playlist_ids(&self) -> BTreeSet<PlaylistId> {
+        self.synced_books().into_values().flatten().collect()
+    }
+    fn synced_books(&self) -> BTreeMap<String, Vec<PlaylistId>> {
         let Some(account) = &self.active_account else {
-            return BTreeSet::new();
+            return BTreeMap::new();
         };
         let cards: BTreeSet<_> = self.remote.iter().map(|c| &c.card).collect();
         let refreshed = matches!(
@@ -22,13 +28,13 @@ impl Snapshot {
             .map(|b| (b.playlist, b.revision))
             .collect();
         if bindings.is_empty() {
-            return BTreeSet::new();
+            return BTreeMap::new();
         }
         let confirmed: BTreeMap<_, _> = self
             .playlists
             .iter()
             .filter(|p| bindings.get(&p.id) == Some(&p.revision))
-            .map(|p| (p.id, p))
+            .map(|p| (p.downloaded_book.unwrap_or(p.id), p))
             .collect();
         let mut books = BTreeMap::<String, BTreeSet<MediaId>>::new();
         for m in &self.media {
@@ -47,9 +53,11 @@ impl Snapshot {
                 if parts > confirmed.len() {
                     return None;
                 }
+                let mut ids = Vec::new();
                 let mut published = BTreeSet::new();
                 for i in 0..parts {
                     let playlist = confirmed.get(&part_id(account, &key, i))?;
+                    ids.push(playlist.id);
                     for track in playlist.chapters.iter().flat_map(|c| &c.tracks) {
                         let TrackMedia::Local { media, .. } = track.media else {
                             return None;
@@ -57,7 +65,7 @@ impl Snapshot {
                         published.insert(media);
                     }
                 }
-                (published == expected).then_some(key)
+                (published == expected).then_some((key, ids))
             })
             .collect()
     }
@@ -143,6 +151,99 @@ impl Service {
         Ok(Some(self.full_cover(raw.path())?.id))
     }
 
+    pub(super) fn link_download(
+        &self,
+        account: AccountId,
+        card: CardId,
+        tracks: Vec<(String, MediaId)>,
+        document: serde_json::Value,
+    ) -> Result<Reply> {
+        if self.remote.lock().map_err(storage)?.active.as_ref() != Some(&account) {
+            return Err(Failure::Authentication);
+        }
+        let mut p = crate::api::read_playlist(&document, &account)?;
+        if !matches!(&p.origin,DraftOrigin::Existing{base} if base.card==card)
+            || tracks.is_empty()
+            || p.chapters.iter().map(|c| c.tracks.len()).sum::<usize>() != tracks.len()
+        {
+            return Err(Failure::Conflict);
+        }
+        let mut keys = BTreeSet::new();
+        for (track, (remote, id)) in p
+            .chapters
+            .iter_mut()
+            .flat_map(|c| &mut c.tracks)
+            .zip(tracks)
+        {
+            if !matches!(&track.media,TrackMedia::RemoteAudio{media,..} if media.as_str()==remote) {
+                return Err(Failure::Conflict);
+            }
+            let item = self.media(id)?;
+            keys.insert(item.library_key());
+            let recipe = *item.recipes.first().ok_or(Failure::Conflict)?;
+            track.media = TrackMedia::Local { media: id, recipe };
+        }
+        // A compilation across multiple books cannot safely become the update target of any one.
+        if keys.len() != 1 {
+            return Ok(Reply::Updated);
+        }
+        let id = part_id(&account, &keys.pop_first().unwrap(), 0);
+        let previous = self
+            .db
+            .list::<PublicationBinding>(Table::Binding)?
+            .into_iter()
+            .find(|b| b.account == account && b.card == card);
+        // Preserve existing cuts, including a later part of a split book.
+        if let Some(b) = &previous {
+            let old = self.playlist(b.playlist)?;
+            if old.revision == b.revision
+                && b.document == document
+                && old
+                    .chapters
+                    .iter()
+                    .flat_map(|c| &c.tracks)
+                    .all(|t| matches!(t.media, TrackMedia::Local { .. }))
+                && self.snapshot()?.synced_playlist_ids().contains(&old.id)
+            {
+                return Ok(Reply::Updated);
+            }
+        }
+        let playlists = self.db.list::<Playlist>(Table::Playlist)?;
+        if playlists.iter().any(|q| {
+            q.downloaded_book.unwrap_or(q.id) == id
+                && previous.as_ref().is_none_or(|b| b.playlist != q.id)
+        }) {
+            return Err(Failure::Conflict);
+        }
+        if let Some(b) = &previous {
+            let old = self.playlist(b.playlist)?;
+            if old.revision != b.revision || self.db.cloud_playlist_pending(&account, b.playlist)? {
+                return Err(Failure::Conflict);
+            }
+            if old.downloaded_book.is_some_and(|key| key != id) {
+                return Err(Failure::Conflict);
+            }
+            p.retain_ids_from(&old);
+            if old.id != id {
+                p.downloaded_book = Some(id);
+            }
+        } else {
+            p.id = id;
+        }
+        let binding = PublicationBinding {
+            account,
+            playlist: p.id,
+            card,
+            revision: p.revision,
+            document,
+        };
+        if let Some(b) = previous {
+            self.db.refresh_cloud_playlist(&p, &binding, b.revision)?;
+        } else {
+            self.db.import_remote(&p, &binding)?;
+        }
+        Ok(Reply::Updated)
+    }
     pub(super) fn sync_book(
         &self,
         account: AccountId,
@@ -156,6 +257,12 @@ impl Service {
         if media.is_empty() || key.is_empty() {
             return Err(Failure::Validation(messages::PLAYLIST_EMPTY.into()));
         }
+        let first_id = part_id(&account, &key, 0);
+        let downloaded = self
+            .db
+            .list::<Playlist>(Table::Playlist)?
+            .into_iter()
+            .find(|p| p.downloaded_book == Some(first_id));
         let mut whole = Playlist::new(title.chars().take(Rules::TITLE_MAX).collect())?;
         let feed = self
             .db
@@ -275,6 +382,12 @@ impl Service {
                 .collect::<String>()
                 + &suffix;
             p.id = part_id(&account, &key, index);
+            if index == 0
+                && let Some(old) = &downloaded
+            {
+                p.id = old.id;
+                p.downloaded_book = Some(first_id);
+            }
             p.validate()?;
             if self.db.cloud_playlist_pending(&account, p.id)? {
                 pending += 1;
@@ -421,6 +534,71 @@ mod tests {
             .put(Table::Recipe, &recipe.to_string(), &r)
             .unwrap();
         (media, recipe)
+    }
+    #[tokio::test]
+    async fn book_sync_download_reuses_open_playlist_and_rejects_changed_tracks() {
+        for already_open in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (service, account) = super::super::tests::fixture(
+                root.path().join("profile"),
+                "http://127.0.0.1".into(),
+            );
+            service.select_account(account.clone()).unwrap();
+            let item = seed(&service, 6.);
+            let key = service.media(item.0).unwrap().library_key();
+            let card = CardId::new("cloud-1").unwrap();
+            let doc = serde_json::json!({
+                "cardId":"cloud-1","title":"Chansons","metadata":{"category":"music"},
+                "content":{"playbackType":"linear","config":{"autoadvance":"next","resumeTimeout":2592000},
+                "chapters":[{"key":"01","title":"Une","tracks":[{"key":"01","title":"Une","type":"audio","trackUrl":"yoto:#audio-one","format":"mp3","duration":6.0,"fileSize":1234,"channels":"stereo"}]}]}
+            });
+            let opened = crate::api::read_playlist(&doc, &account).unwrap();
+            let expected = if already_open {
+                service
+                    .db
+                    .import_remote(
+                        &opened,
+                        &PublicationBinding {
+                            account: account.clone(),
+                            playlist: opened.id,
+                            card: card.clone(),
+                            revision: opened.revision,
+                            document: doc.clone(),
+                        },
+                    )
+                    .unwrap();
+                opened.id
+            } else {
+                part_id(&account, &key, 0)
+            };
+            let link = |audio: &str| {
+                service.link_download(
+                    account.clone(),
+                    card.clone(),
+                    vec![(audio.into(), item.0)],
+                    doc.clone(),
+                )
+            };
+            assert!(link("changed").is_err());
+            assert!(service.snapshot().unwrap().synced_playlist_ids().is_empty());
+            link("audio-one").unwrap();
+            link("audio-one").unwrap();
+            let state = service.snapshot().unwrap();
+            assert!(state.synced_book_keys().contains(&key));
+            assert_eq!(state.synced_playlist_ids(), BTreeSet::from([expected]));
+            assert!(state.jobs.is_empty());
+            let second = seed(&service, 7.);
+            assert!(service.snapshot().unwrap().synced_playlist_ids().is_empty());
+            service
+                .sync_book(account, key, "Updated".into(), vec![item, second])
+                .unwrap();
+            let jobs = service.db.list::<Job>(Table::Job).unwrap();
+            let JobRequest::Publish { snapshot, .. } = &jobs[0].request else {
+                panic!()
+            };
+            assert_eq!(snapshot.id, expected);
+            assert!(matches!(&snapshot.origin,DraftOrigin::Existing{base} if base.card==card));
+        }
     }
     #[tokio::test]
     async fn book_sync_creates_once_and_targets_confirmed_card() {

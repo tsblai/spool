@@ -1555,7 +1555,7 @@ impl PreparedSnapshot {
         if media || icons {
             self.playlist_icon_choices = pixelart::prepare_icon_choices(s);
         }
-        if rows {
+        if rows || media || search {
             self.playlist_rows = Arc::new(editor::playlist_rows(s));
         }
         self
@@ -1991,7 +1991,8 @@ fn element_id(label: &str, id: impl std::fmt::Display) -> ElementId {
 fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
     Some(match command {
         Command::CreateStation { .. } => ("Adding station to Yoto…", "Station queued"),
-        Command::PlayableCard { .. }
+        Command::LinkDownload { .. }
+        | Command::PlayableCard { .. }
         | Command::RadioTracks { .. }
         | Command::RememberPodcast { .. }
         | Command::MissingEpisodes { .. }

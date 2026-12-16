@@ -147,12 +147,12 @@ pub(super) async fn run(
     let artist = clean(doc[0]["metadata"]["author"].as_str().unwrap_or_default());
     let audio = tracks(&doc)?;
     let total = audio.len();
-    let local: HashSet<_> = snapshot.recipes.iter().map(|r| r.id).collect();
-    let uploaded: HashSet<_> = snapshot
+    let local: HashMap<_, _> = snapshot.recipes.iter().map(|r| (r.id, r.media)).collect();
+    let uploaded: HashMap<_, _> = snapshot
         .mappings
         .iter()
-        .filter(|m| m.account == account && local.contains(&m.recipe))
-        .map(|m| m.media.as_str())
+        .filter(|m| m.account == account && local.contains_key(&m.recipe))
+        .map(|m| (m.media.as_str(), local[&m.recipe]))
         .collect();
     let existing: HashMap<_, _> = snapshot
         .media
@@ -162,12 +162,14 @@ pub(super) async fn run(
             (name.as_str(), m)
         })
         .collect();
+    let mut linked = Vec::new();
     let mut added = 0;
     for (i, t) in audio.into_iter().enumerate() {
         ensure!(!stop.load(Ordering::Relaxed), "Stopped");
         let index = i + 1;
         progress.send_replace(format!("Downloading {index} / {total} · {}", t.title));
-        if uploaded.contains(t.media.as_str()) {
+        if let Some(&id) = uploaded.get(t.media.as_str()) {
+            linked.push((t.media, id));
             continue;
         }
         let key = format!(
@@ -175,6 +177,7 @@ pub(super) async fn run(
             Sha256::digest(format!("{account}\0{card}\0{index}\0{}", t.media))
         );
         let name = format!("{key}.{}", if t.mp3 { "mp3" } else { "m4a" });
+        let remote = t.media.clone();
         let title = t.title.clone();
         let item = if let Some(m) = existing.get(name.as_str()) {
             (*m).clone()
@@ -183,6 +186,7 @@ pub(super) async fn run(
             added += 1;
             m
         };
+        linked.push((remote, item.id));
         if item.title == key {
             service
                 .execute(Command::UpdateMedia {
@@ -195,6 +199,27 @@ pub(super) async fn run(
                 })
                 .await?;
         }
+    }
+    ensure!(!stop.load(Ordering::Relaxed), "Stopped");
+    let all_audio = doc[0]["content"]["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| {
+            c["tracks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["type"] == "audio")
+        });
+    if all_audio {
+        service
+            .execute(Command::LinkDownload {
+                account,
+                card,
+                tracks: linked,
+            })
+            .await?;
     }
     Ok(format!(
         "{album} · {added} downloaded to Library · {} already local",

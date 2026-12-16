@@ -3902,6 +3902,7 @@ pub struct PlaylistTarget {
 }
 #[derive(Clone)]
 pub struct PlaylistRow {
+    pub synced_locally: bool,
     pub title: String,
     pub target: PlaylistTarget,
     pub state: PlaylistSyncState,
@@ -3940,6 +3941,7 @@ pub fn playlist_rows(snapshot: &Snapshot) -> Vec<PlaylistRow> {
         .filter(|binding| &binding.account == account)
         .map(|b| (b.card.clone(), b.playlist))
         .collect();
+    let synced = snapshot.synced_playlist_ids();
     let mut rows = snapshot
         .remote
         .iter()
@@ -3973,6 +3975,7 @@ pub fn playlist_rows(snapshot: &Snapshot) -> Vec<PlaylistRow> {
                 }
             };
             PlaylistRow {
+                synced_locally: playlist.is_some_and(|id| synced.contains(id)),
                 title: card.title.clone(),
                 target: PlaylistTarget {
                     account: account.clone(),
@@ -4208,6 +4211,19 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                         .flex()
                                         .items_center()
                                         .gap(px(12.))
+                                        .when(row.synced_locally, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(element_id("playlist-synced", &key))
+                                                    .tooltip(|window, cx| {
+                                                        gpui_kit::component::tooltip::Tooltip::new(
+                                                            "Synced to Library",
+                                                        )
+                                                        .build(window, cx)
+                                                    })
+                                                    .child(theme::done_mark(18.)),
+                                            )
+                                        })
                                         .child(pixelart::playlist_cover(
                                             row.cover_asset,
                                             row.cover.clone(),

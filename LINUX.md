@@ -82,7 +82,13 @@ appear in **Other audio** until its tags have been read.
 
 ## Sync a book to Yoto
 
-Sign in, open **Library → Books**, choose a book and click **Sync to Yoto**.
+**Playlists → Download to Library** links a fully downloaded audio playlist to
+its local book. Both views show a checkmark for the selected account. Downloading
+doesn’t upload anything. Use **Sync to Yoto** to update the original playlist
+after editing the book. Run Download again to link an older download.
+Mixed live streams and compilations spread across books stay unlinked.
+
+Sign in, open **Library**, choose a book and click **Sync to Yoto**.
 This queues the full book, including files hidden by search. Albums use disc and track order. Podcasts use the saved episode order. Other books keep their import order.
 Spool uses each file’s latest finished cut or the original. Check **Imports**
 for progress, failures or conflicts. Queued uploads still need Yoto confirmation.
