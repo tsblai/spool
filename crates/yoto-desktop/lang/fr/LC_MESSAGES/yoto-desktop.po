@@ -1242,10 +1242,6 @@ msgstr ""
 "votre médiathèque."
 
 #: src/ui/editor.rs
-msgid "Les modifications sont enregistrées directement dans votre compte."
-msgstr "Les modifications sont enregistrées directement dans votre compte."
-
-#: src/ui/editor.rs
 msgid "Aléatoire attendu début-fin-limite"
 msgstr "Aléatoire attendu début-fin-limite"
 

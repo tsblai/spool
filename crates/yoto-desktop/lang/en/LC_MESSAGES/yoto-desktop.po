@@ -1219,10 +1219,6 @@ msgstr ""
 "Choose a playlist on the left to edit it and add audio from your library."
 
 #: src/ui/editor.rs
-msgid "Les modifications sont enregistrées directement dans votre compte."
-msgstr "Changes are saved straight to your account."
-
-#: src/ui/editor.rs
 msgid "Aléatoire attendu début-fin-limite"
 msgstr "Expected shuffle as start-end-limit"
 

@@ -4315,9 +4315,6 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 .child(theme::heading(tr!("Vos playlists"), 32.))
                 .child(div().text_color(theme::c(theme::INK_SOFT)).child(
                     tr!("Choisissez une playlist à gauche pour la modifier et y ajouter des audios de votre médiathèque."),
-                ))
-                .child(theme::note(
-                    tr!("Les modifications sont enregistrées directement dans votre compte."),
                 )),
         );
     }
