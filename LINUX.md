@@ -73,6 +73,30 @@ After resolving conflicts or a build failure, rerun the command.
 
 Other users can run `git pull --ff-only && ./scripts/linux-install.sh`.
 
+## Import an Internet Archive folder
+
+In **Imports → Internet Archive**, paste an item identifier, an
+`https://archive.org/details/IDENTIFIER` link or a
+`https://archive.org/download/IDENTIFIER/FOLDER/` link. Choose **Import folder**.
+Spool reads the public file list, prefers playable originals over alternate
+formats and includes nested folders. It accepts up to 1 GiB per online track.
+Restricted items require a separate authorized download.
+
+## Find a film or TV show
+
+In **Imports → AudioVault**, type the title and choose **Find movie** or
+**Find TV show**. Sign in and choose the matching download in your browser.
+If the site redirects you after verification, repeat the search. In Spool,
+choose **Import download** and select the audio files or a season ZIP.
+The title field becomes the book name. Include the season number if you want
+separate books. ZIP imports accept up to 5,000 entries, 1 GiB per audio track
+and 8 GiB of audio in total. Spool leaves your browser download in place.
+
+Both sources add audio to the same library and create local playlists in
+natural filename order. Reimporting the same source with the same filenames
+reuses library tracks and creates fresh playlists. Stopping leaves completed
+tracks in the library. Only import material you have permission to use.
+
 ## Import a podcast
 
 Open **Import audio**, paste the public HTTPS RSS feed under **Import a podcast**

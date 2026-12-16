@@ -2,6 +2,12 @@ use super::*;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::spinner::Spinner;
 use yoto_infra::service::ConflictChoice;
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ImportTab {
+    Podcast,
+    Archive,
+    Vault,
+}
 impl AppView {
     /// Remove finished activities from the list. An older page is a copy taken when it
     /// was opened, so it is updated here as well.
@@ -77,10 +83,60 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
         .gap(px(18.))
         .child(theme::screen_header(
             tr!("Importer de l’audio"),
-            tr!("Depuis un fichier de votre ordinateur."),
+            "Files, podcasts, Internet Archive and AudioVault",
         ))
         .child(drop_zone)
-        .child(view.podcast_panel(cx))
+        .child(
+            div().flex().flex_wrap().gap(px(6.)).children(
+                [
+                    (ImportTab::Podcast, "Podcast"),
+                    (ImportTab::Archive, "Internet Archive"),
+                    (ImportTab::Vault, "AudioVault"),
+                ]
+                .map(|(tab, label)| {
+                    theme::segment(
+                        Button::new(label).label(label).on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                v.import_tab = tab;
+                                cx.notify();
+                            },
+                        )),
+                        view.import_tab == tab,
+                        theme::Height::Small,
+                        cx,
+                    )
+                }),
+            ),
+        )
+        .child(match view.import_tab {
+            ImportTab::Podcast => view.podcast_panel(cx),
+            ImportTab::Archive => view.archive_panel(cx),
+            ImportTab::Vault => view.vault_panel(cx),
+        })
+        .children(view.podcast_stop.clone().map(|stop| {
+            theme::pill(
+                Button::new("stop-import")
+                    .label(
+                        if crate::i18n::language() == crate::i18n::Language::French {
+                            "Arrêter"
+                        } else {
+                            "Stop import"
+                        },
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        v.podcast_status = "Stopping…".into();
+                        cx.notify();
+                    })),
+                theme::Look::Outline,
+                theme::Height::Medium,
+                false,
+                cx,
+            )
+        }))
+        .children(
+            (!view.podcast_status.is_empty()).then(|| theme::note(view.podcast_status.clone())),
+        )
         .child(view.podcast_lists(cx));
     div()
         .size_full()
@@ -859,23 +915,141 @@ impl AppView {
         }
         lists
     }
-    fn start_podcast(&mut self, newest: bool, cx: &mut Context<Self>) {
+    fn vault_panel(&self, cx: &mut Context<Self>) -> Div {
+        use crate::podcast::collections::Source;
+        use theme::{Height, Look};
+        let busy = self.podcast_stop.is_some();
+        let mut search = div().flex().flex_wrap().gap(px(8.));
+        for (id, label) in [("movies", "Find movie"), ("shows", "Find TV show")] {
+            search = search.child(theme::pill(
+                Button::new(id)
+                    .label(label)
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        let name = v.vault_title.read(cx).value();
+                        if name.trim().is_empty() {
+                            v.warn("Enter a film or TV show title.".into(), cx);
+                            return;
+                        }
+                        let mut url =
+                            reqwest::Url::parse(&format!("https://audiovault.net/{id}")).unwrap();
+                        url.query_pairs_mut().append_pair("search", name.trim());
+                        if webbrowser::open(url.as_str()).is_err() {
+                            v.warn("Could not open AudioVault in your browser.".into(), cx);
+                        }
+                    })),
+                Look::Outline,
+                Height::Medium,
+                false,
+                cx,
+            ));
+        }
+        search = search.child(theme::pill(
+            Button::new("vault-pick")
+                .label("Import download")
+                .on_click(cx.listener(|v, _, _, cx| {
+                    let title = v.vault_title.read(cx).value().trim().to_owned();
+                    if title.is_empty() {
+                        v.warn("Enter the title for this book.".into(), cx);
+                        return;
+                    }
+                    cx.spawn(async move |weak, cx| {
+                        let mut types = AUDIO_EXTENSIONS.to_vec();
+                        types.push("zip");
+                        let mut dialog = rfd::AsyncFileDialog::new()
+                            .set_title("Choose AudioVault audio or season ZIP")
+                            .add_filter("Audio and ZIP", &types);
+                        if let Some(home) = std::env::home_dir() {
+                            dialog = dialog.set_directory(home.join("Downloads"));
+                        }
+                        if let Some(files) = dialog.pick_files().await {
+                            let paths = files.into_iter().map(|f| f.path().to_owned()).collect();
+                            let _ = weak.update(cx, |v, cx| {
+                                v.start_import(Some(Source::Vault(title, paths)), false, cx)
+                            });
+                        }
+                    })
+                    .detach();
+                })),
+            Look::Primary,
+            Height::Medium,
+            busy,
+            cx,
+        ));
+        let help = "Enter a title, choose a result in your browser and download it. Import the saved audio or season ZIP here.";
+        theme::inset()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(theme::heading("AudioVault", 17.))
+            .child(theme::note(help))
+            .child(theme::small_field(Input::new(&self.vault_title)))
+            .child(search)
+    }
+    fn archive_panel(&self, cx: &mut Context<Self>) -> Div {
+        use theme::{Height, Look};
+        let help =
+            "Paste an item or download folder URL to import available audio in filename order.";
+        let button = Button::new("archive-fetch")
+            .label("Import folder")
+            .on_click(cx.listener(|v, _, _, cx| {
+                let raw = v.archive_url.read(cx).value().to_string();
+                v.start_import(
+                    Some(crate::podcast::collections::Source::Archive(raw)),
+                    false,
+                    cx,
+                )
+            }));
+        theme::inset()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(theme::heading("Internet Archive", 17.))
+            .child(theme::note(help))
+            .child(theme::small_field(Input::new(&self.archive_url)))
+            .child(div().flex().child(theme::pill(
+                button,
+                Look::Primary,
+                Height::Medium,
+                self.podcast_stop.is_some(),
+                cx,
+            )))
+    }
+    fn start_import(
+        &mut self,
+        online: Option<crate::podcast::collections::Source>,
+        newest: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.podcast_stop.is_some() {
             return;
         }
         let source = self.podcast_url.read(cx).value().to_string();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.podcast_stop = Some(stop.clone());
-        self.podcast_status = "Reading RSS…".into();
+        self.podcast_status = if online.is_some() {
+            "Reading audio collection…"
+        } else {
+            "Reading RSS…"
+        }
+        .into();
         let (tx, mut rx) = tokio::sync::watch::channel(String::new());
-        let task = self.runtime.spawn(crate::podcast::run(
-            self.service.clone(),
-            source,
-            newest,
-            self.podcast_strip_ads,
-            stop,
-            tx,
-        ));
+        let task = if let Some(input) = online {
+            self.runtime.spawn(crate::podcast::collections::run(
+                self.service.clone(),
+                input,
+                stop,
+                tx,
+            ))
+        } else {
+            self.runtime.spawn(crate::podcast::run(
+                self.service.clone(),
+                source,
+                newest,
+                self.podcast_strip_ads,
+                stop,
+                tx,
+            ))
+        };
         cx.spawn(async move |weak, cx| {
             while rx.changed().await.is_ok() {
                 let message = rx.borrow_and_update().clone();
@@ -887,7 +1061,7 @@ impl AppView {
             let status = match task.await {
                 Ok(Ok(message)) => message,
                 Ok(Err(err)) => format!("{err}"),
-                Err(_) => "Podcast import interrupted".into(),
+                Err(_) => "Import interrupted".into(),
             };
             let _ = weak.update(cx, |view, cx| {
                 view.podcast_stop = None;
@@ -902,21 +1076,7 @@ impl AppView {
         use theme::{Height, Look};
         let fr = crate::i18n::language() == crate::i18n::Language::French;
         let mut actions = div().flex().flex_wrap().gap(px(8.));
-        if let Some(stop) = self.podcast_stop.clone() {
-            actions = actions.child(theme::pill(
-                Button::new("stop-podcast")
-                    .label(if fr { "Arrêter" } else { "Stop import" })
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                        v.podcast_status = "Stopping…".into();
-                        cx.notify();
-                    })),
-                Look::Outline,
-                Height::Medium,
-                false,
-                cx,
-            ));
-        } else {
+        if self.podcast_stop.is_none() {
             for (newest, id, label) in [
                 (
                     true,
@@ -940,7 +1100,7 @@ impl AppView {
                 actions = actions.child(theme::pill(
                     Button::new(id)
                         .label(label)
-                        .on_click(cx.listener(move |v, _, _, cx| v.start_podcast(newest, cx))),
+                        .on_click(cx.listener(move |v, _, _, cx| v.start_import(None, newest, cx))),
                     Look::Primary,
                     Height::Medium,
                     false,
@@ -972,6 +1132,6 @@ impl AppView {
             .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
             .child(theme::note(if fr{"Collez le lien RSS et choisissez l’ordre pour télécharger tous les épisodes dans de nouvelles playlists locales."}else{"Paste an RSS URL and choose an order to download all available episodes into new local playlists."}))
             .child(theme::small_field(Input::new(&self.podcast_url)))
-            .child(checkbox).child(theme::note(hint)).child(actions).child(theme::note(self.podcast_status.clone()))
+            .child(checkbox).child(theme::note(hint)).child(actions)
     }
 }

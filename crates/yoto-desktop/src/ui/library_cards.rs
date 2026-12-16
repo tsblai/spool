@@ -17,7 +17,16 @@ pub(super) struct Card {
 }
 impl Card {
     pub(super) fn new(m: &MediaItem, names: &BTreeMap<String, String>) -> Self {
-        let (kind, name, artist, category) = if m.podcast() && !m.author.trim().is_empty() {
+        let Provenance::LocalFile { name: source } = &m.provenance;
+        let (kind, name, artist, category) = if source.starts_with("archive-")
+            && source.ends_with(".audio")
+            && !m.author.is_empty()
+        {
+            ("archive", m.author.trim(), "", "Internet Archive")
+        } else if source.starts_with("vault-") && source.ends_with(".audio") && !m.author.is_empty()
+        {
+            ("vault", m.author.trim(), "", "AudioVault")
+        } else if m.podcast() && !m.author.trim().is_empty() {
             ("podcast", m.author.trim(), "", "Podcast")
         } else if let Some(album) = m.album.as_ref().filter(|a| !a.name.trim().is_empty()) {
             ("album", album.name.trim(), album.artist.trim(), "Album")

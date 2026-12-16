@@ -40,6 +40,9 @@ pub struct AppView {
     pub job_page: Option<Arc<Vec<Job>>>,
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
+    import_tab: imports::ImportTab,
+    archive_url: Entity<InputState>,
+    vault_title: Entity<InputState>,
     podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
     podcast_status: String,
@@ -194,6 +197,11 @@ impl AppView {
             job_page: None,
             job_offset: 0,
             podcast_strip_ads: false,
+            import_tab: imports::ImportTab::Podcast,
+            archive_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://archive.org/details/…")),
+            vault_title: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Film or TV show title")),
             podcast_url: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://…/podcast.xml")),
             podcast_status: String::new(),
@@ -1094,7 +1102,7 @@ fn partition_audio(
     })
 }
 /// Audio formats accepted by the file picker and by drag-and-drop.
-const AUDIO_EXTENSIONS: &[&str] = &[
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "aiff", "aif", "wma",
 ];
 struct SearchRow {

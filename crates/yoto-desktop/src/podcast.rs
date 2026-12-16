@@ -1,4 +1,5 @@
 //! Import RSS enclosures through Spool's normal local media and playlist commands.
+pub(crate) mod collections;
 pub(crate) mod minuspod;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
