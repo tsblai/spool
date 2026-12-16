@@ -70,6 +70,10 @@ fn restart_and_stop_are_profile_scoped() -> Result<()> {
             rescan: Some("podcast:show".into()),
         },
         Pending::Collection(Source::Archive("collection/audio".into())),
+        Pending::Collection(Source::RescanArchive {
+            key: "archive:4:show".into(),
+            raw: "https://archive.org/download/example".into(),
+        }),
         Pending::Collection(Source::Vault("Series".into(), vec!["Season 1.zip".into()])),
     ] {
         let lock = Pending::lock(profile)?;

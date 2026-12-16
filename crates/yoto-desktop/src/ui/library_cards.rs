@@ -64,7 +64,10 @@ impl AppView {
     pub(super) fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if key.as_deref().is_some_and(|k| k.starts_with("album:")) {
             self.sort = CatalogueSort::DiscTrack;
-        } else if key.as_deref().is_some_and(|k| k.starts_with("podcast:")) {
+        } else if key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("podcast:") || self.snapshot.archives.contains_key(k))
+        {
             self.sort = CatalogueSort::EpisodeOrder;
         } else if matches!(
             self.sort,
@@ -256,17 +259,17 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .map(|r| &r.card)
     {
         let key = key.clone();
-        if key.starts_with("podcast:") {
+        if key.starts_with("podcast:") || key.starts_with("archive:") {
             let target = key.clone();
             let running = view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
             row = row.child(theme::pill(
-                Button::new("rescan-podcast")
+                Button::new("rescan-book")
                     .label(if running { "Stop rescan" } else { "Rescan" })
                     .on_click(cx.listener(move |v, _, window, cx| {
                         if running {
                             v.stop_import(cx);
                         } else {
-                            v.rescan_podcast(target.clone(), window, cx);
+                            v.rescan_book_source(target.clone(), window, cx);
                         }
                     })),
                 Look::Outline,

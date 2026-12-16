@@ -68,6 +68,8 @@ pub(super) fn order_book(snapshot: &Snapshot, items: &mut [&MediaItem]) {
     }
     if let Some(feed) = snapshot.podcasts.get(&key) {
         items.sort_by_key(|m| feed.rank(m));
+    } else if let Some(archive) = snapshot.archives.get(&key) {
+        items.sort_by_key(|m| archive.rank(m));
     } else if first.library_group().0 == "album" {
         items.sort_by_cached_key(|m| (m.album_position().order(), m.title.to_lowercase()));
     }
@@ -335,8 +337,9 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
         .into_any_element()
 }
 
-fn sort_label(sort: CatalogueSort) -> &'static str {
+fn sort_label(sort: CatalogueSort, archive: bool) -> &'static str {
     match sort {
+        CatalogueSort::EpisodeOrder if archive => "Archive order",
         CatalogueSort::EpisodeOrder => "Episode order",
         CatalogueSort::DiscTrack => {
             if crate::i18n::language() == crate::i18n::Language::French {
@@ -357,6 +360,10 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         .library_card
         .as_deref()
         .is_some_and(|k| k.starts_with("album:"));
+    let archive = view
+        .library_card
+        .as_deref()
+        .is_some_and(|k| k.starts_with("archive:"));
     let podcast = view
         .library_card
         .as_deref()
@@ -371,7 +378,7 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     ]
     .into_iter()
     .filter(move |sort| {
-        (podcast || *sort != CatalogueSort::EpisodeOrder)
+        (archive || podcast || *sort != CatalogueSort::EpisodeOrder)
             && (album || *sort != CatalogueSort::DiscTrack)
     })
     .collect::<Vec<_>>();
@@ -397,7 +404,7 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 ),
         )
         .when(view.library_card.is_some(), |d| {
-            let order = tr!("Trier par : {order}", order = sort_label(current));
+            let order = tr!("Trier par : {order}", order = sort_label(current, archive));
             d.child(
                 theme::pill(
                     Button::new("sort-library")
@@ -414,7 +421,7 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     for &sort in &sorts {
                         let owner = owner.clone();
                         menu = menu.item(
-                            PopupMenuItem::new(sort_label(sort))
+                            PopupMenuItem::new(sort_label(sort, archive))
                                 .checked(sort == current)
                                 .on_click(move |_, _, cx| {
                                     let _ = owner.update(cx, |v, cx| {

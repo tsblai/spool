@@ -10,6 +10,7 @@ use std::{
 pub enum Source {
     Yoto(yoto_domain::AccountId, yoto_domain::CardId),
     Archive(String),
+    RescanArchive { key: String, raw: String },
     Vault(String, Vec<PathBuf>),
 }
 enum Input {
@@ -216,12 +217,25 @@ pub async fn run(
     stop: Arc<AtomicBool>,
     progress: tokio::sync::watch::Sender<String>,
 ) -> Result<String> {
-    let (prefix, identity, title, mut tracks) = match source {
+    let rescan = match &source {
+        Source::RescanArchive { key, .. } => Some(key.clone()),
+        _ => None,
+    };
+    let mut archive_url = None;
+    let (prefix, identity, mut title, mut tracks) = match source {
         Source::Yoto(account, card) => {
             return super::yoto::run(service, account, card, stop, progress).await;
         }
-        Source::Archive(raw) => {
+        Source::Archive(raw) | Source::RescanArchive { raw, .. } => {
             let (id, folder) = location(&raw)?;
+            let mut canonical = Url::parse("https://archive.org/download/")?;
+            canonical
+                .path_segments_mut()
+                .unwrap()
+                .pop_if_empty()
+                .push(&id)
+                .extend(folder.split('/').filter(|s| !s.is_empty()));
+            archive_url = Some(canonical.to_string());
             let mut bytes = vec![];
             download(
                 Url::parse(&format!("https://archive.org/metadata/{id}"))?,
@@ -265,9 +279,51 @@ pub async fn run(
         let name = format!("{key}.audio");
         (key, name)
     };
+    let mut absent = HashSet::<MediaId>::new();
+    if let Some(url) = archive_url {
+        let order: std::collections::BTreeMap<_, _> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (filename(t).1, i))
+            .collect();
+        let key = rescan
+            .clone()
+            .unwrap_or_else(|| MediaItem::group_key("archive", &title, ""));
+        if rescan.is_some() {
+            let existing = library
+                .iter()
+                .find(|(name, m)| m.library_key() == key && order.contains_key(*name));
+            let (_,matched)=existing.context(
+ "This folder has no matching files in this book. Check the original Internet Archive URL.",
+ )?;
+            // The item title can change upstream. Keep the original grouping and any local display overrides.
+            title = matched.library_group().1.to_owned();
+            let Reply::Data(ids) = service
+                .execute(Command::MissingEpisodes { key: key.clone() })
+                .await?
+            else {
+                bail!("Could not check recordings")
+            };
+            absent = serde_json::from_value(ids)?;
+        }
+        service
+            .execute(Command::RememberArchive {
+                key,
+                source: yoto_domain::ArchiveSource { url, order },
+            })
+            .await?;
+    }
+    let mut added = 0;
+    let mut restored = 0;
     let mut downloads = Downloads::new(
         tracks.iter().filter_map(|t| match &t.input {
-            Input::Web(url) if !library.contains_key(&filename(t).1) => Some(url.clone()),
+            Input::Web(url)
+                if library
+                    .get(&filename(t).1)
+                    .is_none_or(|m| absent.contains(&m.id)) =>
+            {
+                Some(url.clone())
+            }
             _ => None,
         }),
         stop.clone(),
@@ -286,9 +342,21 @@ pub async fn run(
         };
         progress.send_replace(format!("{stage} {} / {total} · {}", i + 1, t.title));
         let (key, name) = filename(&t);
+        let existing = library.remove(&name);
+        let new = existing.is_none();
+        let repair = existing.as_ref().is_some_and(|m| absent.remove(&m.id));
+        if rescan.is_some()
+            && !repair
+            && !new
+            && existing
+                .as_ref()
+                .is_some_and(|m| m.title != key && !m.author.is_empty())
+        {
+            continue;
+        }
         let result: Result<MediaItem> = async {
-            let mut m = if let Some(m) = library.remove(&name) {
-                m
+            let mut m = if let Some(m) = existing.as_ref().filter(|_| !repair) {
+                m.clone()
             } else {
                 let dir = match &t.input {
                     Input::Web(url) => downloads.take(url).await?,
@@ -306,10 +374,17 @@ pub async fn run(
                     }
                 }
                 ensure!(!stop.load(Ordering::Relaxed), "Stopped");
-                tokio::time::timeout(Duration::from_secs(3600), import_file(&service, &path))
-                    .await??
+                if let Some(m) = existing {
+                    service
+                        .execute(Command::RestoreEpisode { media: m.id, path })
+                        .await?;
+                    m
+                } else {
+                    tokio::time::timeout(Duration::from_secs(3600), import_file(&service, &path))
+                        .await??
+                }
             };
-            if m.title == key || m.author.is_empty() {
+            if m.title == key || m.author.is_empty() || (new && prefix == "archive") {
                 if m.title == key {
                     m.title = t.title.clone();
                 }
@@ -329,7 +404,11 @@ pub async fn run(
         }
         .await;
         match result {
-            Ok(m) => items.push(m),
+            Ok(m) => {
+                added += usize::from(new);
+                restored += usize::from(repair);
+                items.push(m)
+            }
             Err(e) => failures.push(format!("{} — {e}", t.title)),
         }
     }
@@ -337,10 +416,17 @@ pub async fn run(
         !stop.load(Ordering::Relaxed),
         "Stopped. Completed files remain in Library."
     );
-    let n = playlists(&service, &title, &items).await?;
-    let file_label = if items.len() == 1 { "file" } else { "files" };
-    let list_label = if n == 1 { "playlist" } else { "playlists" };
-    let mut msg = format!("{title} · {} {file_label} · {n} {list_label}", items.len());
+    let mut msg = if rescan.is_some() {
+        format!("{title} · {added} added · {restored} restored")
+    } else {
+        let n = playlists(&service, &title, &items).await?;
+        let file_label = if items.len() == 1 { "file" } else { "files" };
+        let list_label = if n == 1 { "playlist" } else { "playlists" };
+        format!("{title} · {} {file_label} · {n} {list_label}", items.len())
+    };
+    if !absent.is_empty() {
+        msg += &format!(" · {} missing files no longer in archive", absent.len());
+    }
     if let Some(first) = failures.first() {
         msg += &format!(" · {} skipped. {first}", failures.len())
     }
@@ -376,6 +462,89 @@ mod tests {
             "https://archive.org/download/Book_1/Side%20A/one%20%231.flac"
         );
         assert!(sort_key("episode 2") < sort_key("episode 10"));
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn archive_rescan_retries_missing_tracks_in_order_without_duplicate_playlists()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(profile.join("assets"))?;
+        std::fs::write(profile.join("assets/.plaintext"), "1")?;
+        let service = Session::connect(
+            profile.clone(),
+            yoto_infra::media::Tools::at("/usr/bin".into()),
+            true,
+        )
+        .await?;
+        let audio = std::process::Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-f",
+                "mp3",
+                "-",
+            ])
+            .output()?
+            .stdout;
+        let key = MediaItem::group_key("archive", "Show", "");
+        let scan = |source: Source, available: &[usize]| {
+            let files = [10, 2, 1]
+                .map(|n| serde_json::json!({"name":format!("{n}.mp3"),"source":"original"}));
+            let mut data = HashMap::from([(
+                "/metadata/example".to_string(),
+                serde_json::to_vec(
+                    &serde_json::json!({"metadata":{"title":"Show"},"files":files}),
+                )?,
+            )]);
+            for n in available {
+                data.insert(format!("/download/example/{n}.mp3"), audio.clone());
+            }
+            Ok::<_, anyhow::Error>(FIXTURES.scope(
+                data,
+                run(
+                    service.clone(),
+                    source,
+                    Arc::new(false.into()),
+                    tokio::sync::watch::channel(String::new()).0,
+                ),
+            ))
+        };
+        let partial = scan(Source::Archive("example".into()), &[1, 10])?.await?;
+        assert!(partial.contains("1 skipped"), "{partial}");
+        let before = service.snapshot().await?;
+        let url = before.archives[&key].url.clone();
+        let rescan = || Source::RescanArchive {
+            key: key.clone(),
+            raw: url.clone(),
+        };
+        let first = before.media.iter().find(|m| m.title == "1").unwrap();
+        let path = service.recording_path(first.original)?;
+        std::fs::remove_file(path)?;
+        let result = scan(rescan(), &[1, 2])?.await?;
+        assert!(
+            result.contains("1 added · 1 restored") && !result.contains("skipped"),
+            "{result}"
+        );
+        let again = scan(rescan(), &[])?.await?;
+        assert!(
+            again.contains("0 added · 0 restored") && !again.contains("skipped"),
+            "{again}"
+        );
+        let after = service.snapshot().await?;
+        assert_eq!(after.playlists.len(), before.playlists.len());
+        assert_eq!(after.jobs.len(), before.jobs.len() + 1);
+        let mut tracks = after.media.iter().collect::<Vec<_>>();
+        tracks.sort_by_key(|m| after.archives[&key].rank(m));
+        assert_eq!(
+            tracks.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(),
+            ["1", "2", "10"]
+        );
         Ok(())
     }
     #[cfg(target_os = "linux")]

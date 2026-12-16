@@ -35,12 +35,23 @@ const UPGRADES: [&str; 4] = [
 mod job_index;
 impl Database {
     pub(crate) fn podcasts(&self) -> Result<std::collections::BTreeMap<String, PodcastFeed>> {
+        self.saved_sources("rss:podcast:*")
+    }
+    pub(crate) fn archives(&self) -> Result<std::collections::BTreeMap<String, ArchiveSource>> {
+        self.saved_sources("ia:archive:*")
+    }
+    fn saved_sources<T: DeserializeOwned>(
+        &self,
+        pattern: &str,
+    ) -> Result<std::collections::BTreeMap<String, T>> {
         let c = self.lock()?;
         let mut q = c
-            .prepare("SELECT substr(id,5),payload FROM remote_cache WHERE id GLOB 'rss:podcast:*'")
+            .prepare("SELECT substr(id,instr(id,':')+1),payload FROM remote_cache WHERE id GLOB ?1")
             .map_err(storage)?;
         let rows = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([pattern], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
             .map_err(storage)?;
         rows.map(|r| {
             let (key, json) = r.map_err(storage)?;

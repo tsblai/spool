@@ -24,6 +24,7 @@ pub struct JobUpdate {
 }
 #[derive(Serialize, Deserialize)]
 pub enum InterfacePart {
+    Archives(BTreeMap<String, ArchiveSource>),
     Podcasts(BTreeMap<String, PodcastFeed>),
     LibraryNames(BTreeMap<String, String>),
     Media(Vec<MediaItem>),
@@ -50,6 +51,7 @@ impl InterfaceDelta {
     pub fn apply(self, snapshot: &mut Snapshot) -> Vec<u64> {
         for part in self.parts {
             match part {
+                InterfacePart::Archives(v) => snapshot.archives = v,
                 InterfacePart::Podcasts(v) => snapshot.podcasts = v,
                 InterfacePart::LibraryNames(v) => snapshot.library_names = v,
                 InterfacePart::Media(v) => snapshot.media = v,
@@ -116,6 +118,7 @@ impl Service {
             let remote_changed = since.get(Table::ALL.len()) != versions.get(Table::ALL.len());
             let mut parts = vec![];
             if changed(Table::Remote) {
+                parts.push(InterfacePart::Archives(self.db.archives()?));
                 parts.push(InterfacePart::Podcasts(self.db.podcasts()?));
             }
             if changed(Table::Media) {

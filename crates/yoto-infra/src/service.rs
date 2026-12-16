@@ -25,6 +25,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub podcasts: BTreeMap<String, PodcastFeed>,
     #[serde(default)]
+    pub archives: BTreeMap<String, ArchiveSource>,
+    #[serde(default)]
     pub library_names: BTreeMap<String, String>,
     pub media: Vec<MediaItem>,
     pub recipes: Vec<MediaRecipe>,
@@ -99,6 +101,10 @@ pub enum Command {
         source: PathBuf,
         destination: PathBuf,
         recovery_key: String,
+    },
+    RememberArchive {
+        key: String,
+        source: ArchiveSource,
     },
     RememberPodcast {
         key: String,
@@ -880,6 +886,7 @@ impl Service {
         Ok(Snapshot {
             active_account: remote.active.clone(),
             podcasts: self.db.podcasts()?,
+            archives: self.db.archives()?,
             library_names: self.db.library_names()?,
             media: self.db.list(Table::Media)?,
             recipes: self.db.list(Table::Recipe)?,
@@ -1231,6 +1238,7 @@ impl Service {
             | Command::SaveCopy(_)
             | Command::DeletePlaylist(_)
             | Command::AddMedia { .. }
+            | Command::RememberArchive { .. }
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
@@ -2187,6 +2195,7 @@ impl Service {
             | Command::DismissJobs(_)
             | Command::Backup { .. }
             | Command::Restore { .. }
+            | Command::RememberArchive { .. }
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
@@ -2280,6 +2289,7 @@ impl Service {
             | Command::JobsPage { .. }
             | Command::DismissJobs(_)
             | Command::Restore { .. }
+            | Command::RememberArchive { .. }
             | Command::RememberPodcast { .. }
             | Command::MissingEpisodes { .. }
             | Command::RestoreEpisode { .. }
@@ -2464,6 +2474,17 @@ impl Service {
                 self.edit_book(None, Some(key), title)?;
                 Ok(Reply::Updated)
             }
+            Command::RememberArchive { key, source } => {
+                if !key.starts_with("archive:")
+                    || !source.url.starts_with("https://archive.org/download/")
+                {
+                    return Err(Failure::Validation(
+                        "Invalid Internet Archive source".into(),
+                    ));
+                }
+                self.db.put(Table::Remote, &format!("ia:{key}"), &source)?;
+                Ok(Reply::Updated)
+            }
             Command::RememberPodcast { key, feed } => {
                 if !key.starts_with("podcast:") || !feed.url.starts_with("https://") {
                     return Err(Failure::Validation("Invalid podcast feed".into()));
@@ -2474,7 +2495,10 @@ impl Service {
             Command::MissingEpisodes { key } => {
                 let mut missing = Vec::new();
                 for m in self.db.list::<MediaItem>(Table::Media)? {
-                    if m.podcast() && m.library_key() == key && self.store.missing(m.original)? {
+                    if (m.podcast() || m.archive_recording())
+                        && m.library_key() == key
+                        && self.store.missing(m.original)?
+                    {
                         missing.push(m.id);
                     }
                 }
@@ -2483,9 +2507,9 @@ impl Service {
             Command::RestoreEpisode { media, path } => {
                 let _guard = self.asset_mutation.lock().map_err(storage)?;
                 let m = self.media(media)?;
-                if !m.podcast() || !self.store.missing(m.original)? {
+                if !(m.podcast() || m.archive_recording()) || !self.store.missing(m.original)? {
                     return Err(Failure::Validation(
-                        "Episode already exists or changed.".into(),
+                        "Recording already exists or changed.".into(),
                     ));
                 }
                 let original = self.asset(m.original)?;

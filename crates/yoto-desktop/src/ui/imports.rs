@@ -1034,12 +1034,17 @@ impl AppView {
         let source = self.podcast_url.read(cx).value().to_string();
         self.launch_import(online, source, newest, self.podcast_strip_ads, None, cx);
     }
-    pub(super) fn rescan_podcast(
+    pub(super) fn rescan_book_source(
         &mut self,
         key: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let archive = key.starts_with("archive:");
+        if let Some(saved) = self.snapshot.archives.get(&key) {
+            self.rescan_archive(key, saved.url.clone(), cx);
+            return;
+        }
         if let Some(feed) = self.snapshot.podcasts.get(&key) {
             self.launch_import(
                 None,
@@ -1051,22 +1056,33 @@ impl AppView {
             );
             return;
         }
-        let field =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Apple Podcasts or RSS URL"));
+        let field = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if archive {
+                "Internet Archive URL or identifier"
+            } else {
+                "Apple Podcasts or RSS URL"
+            })
+        });
         let owner = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let mut actions = div().flex().gap(px(8.));
-            for (id, label, newest) in [
-                ("old-first", "Oldest first", false),
-                ("new-first", "Newest first", true),
-            ] {
+            let choices: &[(&'static str, &'static str, bool)] = if archive {
+                &[("link-archive", "Rescan", false)]
+            } else {
+                &[("old-first", "Oldest first", false), ("new-first", "Newest first", true)]
+            };
+            for &(id, label, newest) in choices {
                 let input = field.clone();
                 let owner = owner.clone();
                 let key = key.clone();
                 let button = Button::new(id).label(label).on_click(move |_, window, cx| {
                     let url = input.read(cx).value().to_string();
                     let _ = owner.update(cx, |view, cx| {
-                        view.launch_import(None, url, newest, false, Some(key.clone()), cx)
+                        if archive {
+                            view.rescan_archive(key.clone(), url, cx);
+                        } else {
+                            view.launch_import(None, url, newest, false, Some(key.clone()), cx);
+                        }
                     });
                     window.close_dialog(cx);
                 });
@@ -1074,14 +1090,25 @@ impl AppView {
                     button, theme::Look::Primary, theme::Height::Medium, false, cx,
                 ));
             }
+            let heading = if archive { "Link Internet Archive folder" } else { "Link podcast for rescans" };
             let help = "Paste an Apple Podcasts link or the original RSS URL and choose episode order. Spool will verify the feed and remember these settings.";
-            dialog.title("Link podcast for rescans").w(px(480.)).child(
+            dialog.title(heading).w(px(480.)).child(
                 div().flex().flex_col().gap(px(12.))
-                    .child(theme::note(help))
+                    .children((!archive).then(|| theme::note(help)))
                     .child(theme::field(Input::new(&field)))
                     .child(actions),
             )
         });
+    }
+    fn rescan_archive(&mut self, key: String, raw: String, cx: &mut Context<Self>) {
+        if self.podcast_stop.is_none() {
+            self.begin_import(
+                Some(Pending::Collection(
+                    crate::podcast::collections::Source::RescanArchive { key, raw },
+                )),
+                cx,
+            )
+        }
     }
     fn launch_import(
         &mut self,
@@ -1166,11 +1193,14 @@ impl AppView {
         self.import_tab = match &pending {
             Pending::Podcast { .. } => ImportTab::Podcast,
             Pending::Collection(Source::Yoto(..)) => self.import_tab,
-            Pending::Collection(Source::Archive(_)) => ImportTab::Archive,
+            Pending::Collection(Source::Archive(_) | Source::RescanArchive { .. }) => {
+                ImportTab::Archive
+            }
             Pending::Collection(Source::Vault(..)) => ImportTab::Vault,
         };
         self.rescan_book = match &pending {
             Pending::Podcast { rescan, .. } => rescan.clone(),
+            Pending::Collection(Source::RescanArchive { key, .. }) => Some(key.clone()),
             _ => None,
         };
         if self.rescan_book.is_some() {

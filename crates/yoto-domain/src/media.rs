@@ -177,9 +177,7 @@ impl MediaItem {
             return (kind, &book.name, &book.artist, category);
         }
         let Provenance::LocalFile { name: source } = &self.provenance;
-        let (kind, name, artist, category) = if source.starts_with("archive-")
-            && source.ends_with(".audio")
-            && !self.author.is_empty()
+        let (kind, name, artist, category) = if self.archive_recording() && !self.author.is_empty()
         {
             ("archive", self.author.trim(), "", "Internet Archive")
         } else if source.starts_with("vault-")
@@ -222,6 +220,10 @@ impl MediaItem {
             && std::path::Path::new(name)
                 .file_stem()
                 .is_some_and(|stem| stem == std::ffi::OsStr::new(&self.title))
+    }
+    pub fn archive_recording(&self) -> bool {
+        let Provenance::LocalFile { name } = &self.provenance;
+        name.starts_with("archive-") && name.ends_with(".audio")
     }
     pub fn podcast(&self) -> bool {
         let Provenance::LocalFile { name } = &self.provenance;
@@ -573,5 +575,18 @@ pub fn book_author_key(key: &str) -> String {
 impl MediaRecipe {
     pub fn is_prepared(&self) -> bool {
         self.result.is_some() || self.published_digest.is_some()
+    }
+}
+
+/// Stable item and subfolder identity, independent of display names and local paths.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveSource {
+    pub url: String,
+    pub order: std::collections::BTreeMap<String, usize>,
+}
+impl ArchiveSource {
+    pub fn rank(&self, m: &MediaItem) -> usize {
+        let Provenance::LocalFile { name } = &m.provenance;
+        self.order.get(name).copied().unwrap_or(usize::MAX)
     }
 }

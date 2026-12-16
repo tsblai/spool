@@ -1446,7 +1446,9 @@ impl PreparedSnapshot {
                         episode: snapshot
                             .podcasts
                             .get(&card.key)
-                            .map_or(usize::MAX, |f| f.rank(m)),
+                            .map(|f| f.rank(m))
+                            .or_else(|| snapshot.archives.get(&card.key).map(|a| a.rank(m)))
+                            .unwrap_or(usize::MAX),
                         position: m.album_position(),
                         index,
                         title: m.title.to_lowercase(),
@@ -1508,7 +1510,7 @@ impl PreparedSnapshot {
             match part {
                 Media(_) => media = true,
                 Recipes(_) => recipes = true,
-                LibraryNames(_) | Podcasts(_) => search = true,
+                LibraryNames(_) | Archives(_) | Podcasts(_) => search = true,
                 Playlists(_) => {
                     search = true;
                     icons = true;
@@ -2013,6 +2015,7 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
         Command::LinkDownload { .. }
         | Command::PlayableCard { .. }
         | Command::RadioTracks { .. }
+        | Command::RememberArchive { .. }
         | Command::RememberPodcast { .. }
         | Command::MissingEpisodes { .. }
         | Command::RestoreEpisode { .. } => return None,
