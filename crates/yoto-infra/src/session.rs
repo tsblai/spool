@@ -238,6 +238,21 @@ impl Session {
     pub fn profile(&self) -> &std::path::Path {
         &self.profile
     }
+    /// Locate the stored original without creating a decrypted playback lease.
+    pub fn recording_path(&self, id: AssetId) -> Result<PathBuf> {
+        use crate::assets::layout;
+        let root = self.profile.join("assets");
+        let path = if let Some(owner) = &self.owner {
+            let paths = owner.store.paths.lock().map_err(crate::storage)?;
+            layout::resolve(&root, &paths, id)?
+        } else {
+            layout::resolve(&root, &layout::load(&root)?, id)?
+        };
+        if !path.is_file() {
+            return Err(crate::storage("Recording missing from the library"));
+        }
+        Ok(path)
+    }
     pub fn is_owner(&self) -> bool {
         self.owner.is_some()
     }
@@ -256,5 +271,36 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+    #[test]
+    fn reveal_uses_managed_path_without_exporting() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("assets");
+        std::fs::create_dir_all(root.join("Books/Album")).unwrap();
+        let session = Session {
+            profile: dir.path().into(),
+            isolated: true,
+            owner: None,
+            worker: None,
+            ipc: None,
+        };
+        let id = AssetId::new();
+        assert!(session.recording_path(id).is_err());
+        let encrypted = root.join(format!("{id}.yma"));
+        std::fs::write(&encrypted, b"stored").unwrap();
+        assert_eq!(session.recording_path(id).unwrap(), encrypted);
+        let name = "Books/Album/A & B.mp3";
+        std::fs::rename(encrypted, root.join(name)).unwrap();
+        std::fs::write(
+            root.join(".spool-paths.json"),
+            serde_json::json!({"paths":{id.to_string():name},"moving":{}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(session.recording_path(id).unwrap(), root.join(name));
     }
 }

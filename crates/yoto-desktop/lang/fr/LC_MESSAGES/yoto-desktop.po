@@ -2425,12 +2425,8 @@ msgid "Original conservé"
 msgstr "Original conservé"
 
 #: src/ui/trim.rs
-msgid "Exporter l’original"
-msgstr "Exporter l’original"
-
-#: src/ui/trim.rs
-msgid "Supprimer ce média local"
-msgstr "Supprimer ce média local"
+msgid "Afficher dans le gestionnaire de fichiers"
+msgstr "Afficher dans le gestionnaire de fichiers"
 
 #: src/ui/trim.rs
 msgid "Découper l’audio"

@@ -36,7 +36,7 @@ Importing never replaces anything: the imported library is created in a new fold
 
 ## Export an original
 
-To recover one file, select it in `Library` and choose `Export the original` under `More options`. Export produces a playable audio file, with its original extension, in the location you choose; an existing file is never overwritten.
+In `Library`, select a recording and choose `Show in File Browser` under `More options`. This reveals the original file in place. If library encryption is enabled, the file remains encrypted.
 
 ## Clean up unused files
 

@@ -2299,11 +2299,7 @@ msgid "Original conservé"
 msgstr ""
 
 #: src/ui/trim.rs
-msgid "Exporter l’original"
-msgstr ""
-
-#: src/ui/trim.rs
-msgid "Supprimer ce média local"
+msgid "Afficher dans le gestionnaire de fichiers"
 msgstr ""
 
 #: src/ui/trim.rs

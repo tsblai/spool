@@ -36,7 +36,7 @@ L’import ne remplace jamais rien : la médiathèque importée est créée dans
 
 ## Exporter un original
 
-Pour récupérer un seul fichier, sélectionnez-le dans `Médiathèque` et choisissez `Exporter l’original` dans `Plus d’options`. L’export produit un fichier audio lisible, avec son extension d’origine, à l’endroit que vous choisissez ; un fichier existant n’est jamais écrasé.
+Dans `Médiathèque`, sélectionnez un enregistrement puis choisissez `Afficher dans le gestionnaire de fichiers` dans `Plus d’options`. Le fichier original apparaît dans son dossier. Si le chiffrement est activé, le fichier reste chiffré.
 
 ## Nettoyer les fichiers inutilisés
 

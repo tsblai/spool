@@ -1577,20 +1577,22 @@ impl TrimPanel {
             })
             .into_any_element()
     }
-    fn export_original(&mut self, cx: &mut Context<Self>) {
-        let media = self.media.id;
-        let name = export_name(&self.media);
+    fn show_in_file_browser(&mut self, cx: &mut Context<Self>) {
+        let service = self.service.clone();
+        let original = self.media.original;
+        let runtime = self.runtime.clone();
         self.tasks.push(cx.spawn(async move |weak, cx| {
-            if let Some(file) = rfd::AsyncFileDialog::new()
-                .set_file_name(name)
-                .save_file()
-                .await
-            {
-                let destination = file.path().to_owned();
-                let _ = weak.update(cx, |v, cx| {
-                    v.send(Command::Export { media, destination }, cx)
-                });
-            }
+            let path = runtime
+                .spawn_blocking(move || service.recording_path(original))
+                .await;
+            let _ = weak.update(cx, |panel, cx| {
+                match path {
+                    Ok(Ok(path)) => cx.reveal_path(&path),
+                    Ok(Err(error)) => panel.status = failure_text(&error),
+                    Err(error) => panel.status = failure_text(&Failure::Storage(error.to_string())),
+                }
+                cx.notify();
+            });
         }));
     }
     fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1698,9 +1700,9 @@ impl Render for TrimPanel {
                 .flex_col()
                 .gap(px(2.))
                 .child(theme::pill(
-                    Button::new("export-original")
-                        .label(tr!("Exporter l’original"))
-                        .on_click(cx.listener(|v, _, _, cx| v.export_original(cx))),
+                    Button::new("show-in-file-browser")
+                        .label(tr!("Afficher dans le gestionnaire de fichiers"))
+                        .on_click(cx.listener(|v, _, _, cx| v.show_in_file_browser(cx))),
                     Look::Ghost,
                     Height::Small,
                     false,
@@ -1708,7 +1710,7 @@ impl Render for TrimPanel {
                 ))
                 .child(theme::pill(
                     Button::new("delete-media")
-                        .label(tr!("Supprimer ce média local"))
+                        .label(tr!("Supprimer"))
                         .on_click(cx.listener(|v, _, window, cx| v.confirm_delete(window, cx))),
                     Look::Link(&theme::ROSE),
                     Height::Small,
@@ -1826,29 +1828,6 @@ impl Render for TrimPanel {
                     ))
                     .child(more),
             )
-    }
-}
-/// File name offered when exporting the original: its title, with the original file's
-/// extension when known (the service adds it otherwise). Path separators are replaced.
-fn export_name(media: &MediaItem) -> String {
-    let title: String = media
-        .title
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let Provenance::LocalFile { name } = &media.provenance;
-    match std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-    {
-        Some(extension) => format!("{title}.{extension}"),
-        None => title,
     }
 }
 /// A trim bound as a parent reads it: « 1:05 », or « 1:05,4 » when it falls between seconds.
@@ -2156,36 +2135,6 @@ mod tests {
         assert_eq!(trim.end(), duration);
         assert_eq!(trim.start(), MediaTime::from_seconds(4.5).unwrap());
         assert!(bounded_slider_range(5., 5., duration).is_err());
-    }
-    #[core::prelude::v1::test]
-    fn export_keeps_the_original_extension() {
-        let mut media = MediaItem {
-            id: MediaId::new(),
-            title: "Contes / Soir".into(),
-            author: String::new(),
-            tags: vec![],
-            original: AssetId::new(),
-            info: AudioInfo {
-                duration: MediaTime::from_seconds(1.).unwrap(),
-                bytes: 1,
-                codec: "mp3".into(),
-                sample_rate: 44_100,
-                channels: 2,
-            },
-            book: None,
-            album: None,
-            provenance: Provenance::LocalFile {
-                name: "conte.M4A".into(),
-            },
-            recipes: vec![],
-            icon: None,
-            chapters: vec![],
-        };
-        assert_eq!(export_name(&media), "Contes - Soir.M4A");
-        media.provenance = Provenance::LocalFile {
-            name: "sans-extension".into(),
-        };
-        assert_eq!(export_name(&media), "Contes - Soir");
     }
     #[core::prelude::v1::test]
     fn trim_bounds_read_as_minutes_and_seconds() {
