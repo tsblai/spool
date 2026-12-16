@@ -1458,3 +1458,108 @@ async fn cancelling_a_sign_in_answers_once_the_sign_in_has_let_go_of_its_port() 
     assert!(released.load(std::sync::atomic::Ordering::SeqCst));
     sign_in.await.unwrap();
 }
+
+#[tokio::test]
+async fn indexed_scheduler_retries_reads_and_final_writes_without_replaying() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, _) = fixture(root.path().join("profile"), "http://localhost".into());
+    // The first due entry cannot be decoded. The worker must keep polling.
+    service
+        .db
+        .put(
+            Table::Job,
+            "damaged",
+            &serde_json::json!({"state":"Queued"}),
+        )
+        .unwrap();
+    let worker = service.start();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while service.scheduler_status.lock().unwrap().1.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!worker.is_finished());
+    service.db.remove(Table::Job, "damaged").unwrap();
+    service
+        .db
+        .inject_sql_failure(crate::db::InjectedWrite::FinalJob);
+    let id = service
+        .enqueue(JobRequest::Encode {
+            recipe: RecipeId::new(),
+        })
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let job = service.job(id).unwrap();
+            if matches!(job.state, JobState::Failed { .. }) {
+                assert_eq!(job.attempts, 1);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!worker.is_finished());
+    assert!(service.scheduler_status.lock().unwrap().1.is_none());
+    worker.abort();
+}
+
+#[tokio::test]
+async fn indexed_scheduler_projects_latest_recipe_and_only_changed_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, account) = fixture(root.path().join("profile"), "http://localhost".into());
+    service
+        .execute(Command::SelectAccount(account.clone()))
+        .await
+        .unwrap();
+    let mut playlist = streaming();
+    let recipe = RecipeId::new();
+    playlist.chapters[0].tracks[0].media = TrackMedia::Local {
+        media: MediaId::new(),
+        recipe,
+    };
+    let id = service
+        .enqueue(JobRequest::Publish {
+            account: account.clone(),
+            snapshot: Box::new(playlist),
+        })
+        .unwrap();
+    let mut job = service.job(id).unwrap();
+    service.phase(&mut job, JobPhase::Analyzing).unwrap();
+    let mut ui = Snapshot::default();
+    let rev = service.interface_changes(&[]).unwrap().apply(&mut ui);
+    assert!(matches!(ui.sync_states.get(&recipe),Some(MediaSyncState::Uploading{job}) if *job==id));
+    service.phase(&mut job, JobPhase::Encoding).unwrap();
+    let patch = service.interface_changes(&rev).unwrap();
+    assert!(
+        matches!(patch.parts.as_slice(),[crate::projection::InterfacePart::JobUpdates(v)] if v.len()==1)
+    );
+    assert!(
+        !serde_json::to_string(&patch)
+            .unwrap()
+            .contains("Publication test")
+    );
+    let rev = patch.apply(&mut ui);
+    assert!(matches!(
+        ui.jobs[0].state,
+        JobState::Running {
+            phase: JobPhase::Encoding
+        }
+    ));
+    job.state = JobState::Failed {
+        failure: Failure::Connection,
+    };
+    service.save_job(&job).unwrap();
+    service.interface_changes(&rev).unwrap().apply(&mut ui);
+    assert!(matches!(ui.sync_states.get(&recipe),Some(MediaSyncState::Failed{job,..}) if *job==id));
+    job.id = JobId::new();
+    job.state = JobState::Cancelled;
+    service.save_job(&job).unwrap();
+    assert!(matches!(
+        service.db.recipe_states(&account).unwrap()[&recipe],
+        MediaSyncState::LocalOnly
+    ));
+}

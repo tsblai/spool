@@ -31,6 +31,7 @@ pub use theme::install as install_theme;
 pub use wording::{PRODUCT_NAME, failure_text, phase_text};
 use wording::{confirm_destructive, duration_text};
 use yoto_domain::*;
+use yoto_infra::projection::{InterfaceDelta, InterfacePart};
 use yoto_infra::{Command, Reply, Session as Service, Snapshot};
 pub struct AppView {
     /// The window itself, focused when a click lands outside the text field being edited.
@@ -41,6 +42,7 @@ pub struct AppView {
     pub snapshot: Arc<Snapshot>,
     revisions: Vec<u64>,
     search_index: Arc<Vec<SearchRow>>,
+    media_ids: Arc<std::collections::BTreeSet<MediaId>>,
     book_count: usize,
     pub job_page: Option<Arc<Vec<Job>>>,
     pub job_offset: usize,
@@ -173,7 +175,8 @@ impl AppView {
             playlist_media_choices,
             playlist_icon_choices,
             playlist_rows,
-            media_ids: _,
+            media_ids,
+            pending: _,
             index: search_index,
         } = prepared;
         let service_clone = service.clone();
@@ -181,32 +184,29 @@ impl AppView {
         let task = cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok((base, previous)) = weak.update(cx, |view, _| {
-                    (view.snapshot.clone(), view.revisions.clone())
-                }) else {
+                let Ok((base, previous)) =
+                    weak.update(cx, |view, _| (view.prepared(), view.revisions.clone()))
+                else {
                     break;
                 };
                 let service = service_clone.clone();
-                let base_for_worker = base.clone();
+                let original = base.snapshot.clone();
                 let result = rt
                     .spawn(async move {
                         let delta = service.interface_changes(previous).await?;
                         if delta.parts.is_empty() {
                             return Ok::<_, Failure>(None);
                         }
-                        tokio::task::spawn_blocking(move || {
-                            let mut snapshot = (*base_for_worker).clone();
-                            let revisions = delta.apply(&mut snapshot);
-                            Some(PreparedSnapshot::new(snapshot, revisions))
-                        })
-                        .await
-                        .map_err(|e| Failure::Storage(e.to_string()))
+                        tokio::task::spawn_blocking(move || Some(base.refresh(delta)))
+                            .await
+                            .map_err(|e| Failure::Storage(e.to_string()))
                     })
                     .await;
                 if let Ok(Ok(Some(prepared))) = result
                     && weak
                         .update(cx, |view, cx| {
-                            if Arc::ptr_eq(&view.snapshot, &base) {
+                            if Arc::ptr_eq(&view.snapshot, &original) {
+                                drop(original);
                                 view.adopt(prepared, cx);
                             }
                         })
@@ -229,6 +229,7 @@ impl AppView {
             revisions,
             book_count: book_count(&search_index),
             search_index,
+            media_ids,
             job_page: None,
             job_offset: 0,
             audiobooks: BTreeMap::new(),
@@ -301,6 +302,18 @@ impl AppView {
         }
         view
     }
+    fn prepared(&self) -> PreparedSnapshot {
+        PreparedSnapshot {
+            snapshot: self.snapshot.clone(),
+            revisions: self.revisions.clone(),
+            playlist_media_choices: self.playlist_media_choices.clone(),
+            playlist_icon_choices: self.playlist_icon_choices.clone(),
+            playlist_rows: self.playlist_rows.clone(),
+            index: self.search_index.clone(),
+            media_ids: self.media_ids.clone(),
+            pending: None,
+        }
+    }
     fn adopt(&mut self, prepared: PreparedSnapshot, cx: &mut Context<Self>) {
         let PreparedSnapshot {
             snapshot,
@@ -310,7 +323,19 @@ impl AppView {
             playlist_rows,
             media_ids,
             index,
+            pending,
         } = prepared;
+        if let Some(delta) = pending {
+            drop(snapshot);
+            self.revisions = revisions;
+            if !delta.parts.is_empty() {
+                delta.apply(Arc::make_mut(&mut self.snapshot));
+                cx.notify();
+            }
+            return;
+        }
+        let library_changed = !Arc::ptr_eq(&self.search_index, &index);
+        let media_changed = !Arc::ptr_eq(&self.media_ids, &media_ids);
         let account_changed = self.snapshot.active_account != snapshot.active_account;
         if account_changed {
             self.handoff_note.clear();
@@ -321,21 +346,24 @@ impl AppView {
             self.playlist_open_generation = self.playlist_open_generation.wrapping_add(1);
             self.editors.clear();
         }
-        if self
-            .selected_media
-            .is_some_and(|id| !media_ids.contains(&id))
-        {
-            self.selected_media = None;
-        }
-        if let Some(player) = &mut self.local_player {
-            player.queue.retain(|id| media_ids.contains(id));
-            if !media_ids.contains(&player.id) {
-                self.local_player = None;
-                self.send(Command::StopPreview, cx);
+        if media_changed {
+            if self
+                .selected_media
+                .is_some_and(|id| !media_ids.contains(&id))
+            {
+                self.selected_media = None;
             }
+            if let Some(player) = &mut self.local_player {
+                player.queue.retain(|id| media_ids.contains(id));
+                if !media_ids.contains(&player.id) {
+                    self.local_player = None;
+                    self.send(Command::StopPreview, cx);
+                }
+            }
+            self.selected_media_set.retain(|id| media_ids.contains(id));
+            self.trims.retain(|id, _| media_ids.contains(id));
+            self.media_ids = media_ids;
         }
-        self.selected_media_set.retain(|id| media_ids.contains(id));
-        self.trims.retain(|id, _| media_ids.contains(id));
         for panel in self.trims.values() {
             panel.update(cx, |p, cx| p.apply_snapshot(&snapshot, cx));
         }
@@ -356,24 +384,26 @@ impl AppView {
             }
         }
         self.revisions = revisions;
-        if self
-            .library_card
-            .as_ref()
-            .is_some_and(|key| !index.iter().any(|r| r.card.key == *key))
-        {
-            self.library_card = None;
-            if matches!(
-                self.sort,
-                CatalogueSort::DiscTrack | CatalogueSort::EpisodeOrder
-            ) {
-                self.sort = CatalogueSort::Title;
+        if library_changed {
+            if self
+                .library_card
+                .as_ref()
+                .is_some_and(|key| !index.iter().any(|r| r.card.key == *key))
+            {
+                self.library_card = None;
+                if matches!(
+                    self.sort,
+                    CatalogueSort::DiscTrack | CatalogueSort::EpisodeOrder
+                ) {
+                    self.sort = CatalogueSort::Title;
+                }
+                self.book_title_click = None;
             }
-            self.book_title_click = None;
+            self.library_rows.retain(|i| *i < index.len());
+            self.book_count = book_count(&index);
+            self.search_index = index;
+            self.load_media_icons(cx);
         }
-        self.library_rows.retain(|i| *i < index.len());
-        self.book_count = book_count(&index);
-        self.search_index = index;
-        self.load_media_icons(cx);
         if let Some(id) = self.selected_playlist
             && !self.editors.contains_key(&id)
             && self
@@ -394,7 +424,9 @@ impl AppView {
                 });
             });
         }
-        self.filter_library(cx);
+        if library_changed {
+            self.filter_library(cx);
+        }
         if account_changed {
             self.refresh_playlists(cx);
             if self.route == Route::Players {
@@ -589,13 +621,13 @@ impl AppView {
         }
         let selection = self.selected_media;
         let base = self.snapshot.clone();
-        let worker_base = base.clone();
+        let worker_base = self.prepared();
         let previous = self.revisions.clone();
         cx.spawn(async move |weak, cx| {
             let result = rt
                 .spawn(async move {
                     if let Command::SyncBook { key, .. } = &command
-                        && let Some(feed) = worker_base.podcasts.get(key)
+                        && let Some(feed) = worker_base.snapshot.podcasts.get(key)
                         && (feed.cover.is_none() || feed.metadata.is_none())
                     {
                         // Artwork is optional. A slow or unavailable feed must not block audio sync.
@@ -605,9 +637,7 @@ impl AppView {
                     let reply = service.execute(command).await;
                     let delta = service.interface_changes(previous).await?;
                     let prepared = tokio::task::spawn_blocking(move || {
-                        let mut snapshot = (*worker_base).clone();
-                        let revisions = delta.apply(&mut snapshot);
-                        PreparedSnapshot::new(snapshot, revisions)
+                        worker_base.refresh(delta)
                     })
                     .await
                     .map_err(|e| Failure::Storage(e.to_string()))?;
@@ -649,7 +679,7 @@ impl AppView {
                                     .zip(&prepared.revisions)
                                     .all(|(current, next)| next >= current))
                         {
-                            view.adopt(prepared, cx);
+                            drop(base); view.adopt(prepared, cx);
                         }
                         if (refreshing_icons || refreshing_devices.is_some())
                             && matches!(reply, Err(Failure::Cancelled))
@@ -1347,13 +1377,14 @@ pub struct PreparedSnapshot {
     playlist_media_choices: Arc<editor::MediaChoices>,
     playlist_icon_choices: Arc<pixelart::IconChoices>,
     playlist_rows: Arc<Vec<editor::PlaylistRow>>,
-    media_ids: std::collections::BTreeSet<MediaId>,
+    media_ids: Arc<std::collections::BTreeSet<MediaId>>,
+    pending: Option<InterfaceDelta>,
     index: Arc<Vec<SearchRow>>,
 }
 impl PreparedSnapshot {
-    pub fn new(snapshot: Snapshot, revisions: Vec<u64>) -> Self {
+    fn search(snapshot: &Snapshot) -> Arc<Vec<SearchRow>> {
         let synced_books = snapshot.synced_book_keys();
-        let index = Arc::new(
+        Arc::new(
             snapshot
                 .media
                 .iter()
@@ -1375,7 +1406,10 @@ impl PreparedSnapshot {
                     }
                 })
                 .collect(),
-        );
+        )
+    }
+    pub fn new(snapshot: Snapshot, revisions: Vec<u64>) -> Self {
+        let index = Self::search(&snapshot);
         let playlist_media_choices = editor::prepare_media_choices(&snapshot);
         let playlist_icon_choices = pixelart::prepare_icon_choices(&snapshot);
         let playlist_rows = Arc::new(editor::playlist_rows(&snapshot));
@@ -1386,9 +1420,105 @@ impl PreparedSnapshot {
             playlist_media_choices,
             playlist_icon_choices,
             playlist_rows,
-            media_ids,
+            media_ids: Arc::new(media_ids),
             index,
+            pending: None,
         }
+    }
+    fn refresh(mut self, delta: InterfaceDelta) -> Self {
+        use InterfacePart::*;
+        // Repeated progress reports do not change playlist badges, media, or editor state.
+        // Defer these patches until the view releases the worker's last snapshot reference.
+        if delta.parts.iter().all(|part| match part {
+            Scheduler(_) => true,
+            JobUpdates(jobs) => jobs.iter().all(|job| {
+                matches!(job.state, JobState::Running { .. })
+                    && self.snapshot.jobs.iter().any(|old| {
+                        old.id == job.id && matches!(old.state, JobState::Running { .. })
+                    })
+            }),
+            _ => false,
+        }) {
+            self.revisions = delta.revisions.clone();
+            self.pending = Some(delta);
+            return self;
+        }
+        let (mut media, mut recipes, mut search, mut icons, mut rows) =
+            (false, false, false, false, false);
+        for part in &delta.parts {
+            match part {
+                Media(_) => media = true,
+                Recipes(_) => recipes = true,
+                LibraryNames(_) | Podcasts(_) => search = true,
+                Playlists(_) => {
+                    search = true;
+                    icons = true;
+                    rows = true;
+                }
+                Bindings(_) => {
+                    search = true;
+                    rows = true;
+                }
+                Remote {
+                    active,
+                    cards,
+                    icons: next,
+                    sync,
+                    ..
+                } => {
+                    let old = &self.snapshot;
+                    let account = old.active_account != *active;
+                    let cards_changed = account
+                        || cards.len() != old.remote.len()
+                        || cards.iter().zip(&old.remote).any(|(a, b)| {
+                            a.card != b.card || a.title != b.title || a.document != b.document
+                        });
+                    rows |= cards_changed;
+                    let ready = |s: &BTreeMap<RemoteCollection, RemoteSyncState>| {
+                        matches!(
+                            s.get(&RemoteCollection::Playlists),
+                            Some(RemoteSyncState::Ready { .. })
+                        )
+                    };
+                    search |= cards_changed || ready(sync) != ready(&old.remote_sync);
+                    icons |= account
+                        || next.len() != old.icons.len()
+                        || next.iter().zip(&old.icons).any(|(a, b)| {
+                            a.media != b.media
+                                || a.title != b.title
+                                || a.url != b.url
+                                || a.collection != b.collection
+                        });
+                }
+                Jobs(_) => rows = true,
+                JobUpdates(jobs) => {
+                    rows |= jobs.iter().any(|j| {
+                        self.snapshot.jobs.iter().any(|old| {
+                            old.id == j.id && matches!(old.request, JobRequest::Publish { .. })
+                        })
+                    })
+                }
+                Accounts(_) | Mappings(_) | Sync(_) | Scheduler(_) => {}
+            }
+        }
+        let s = Arc::make_mut(&mut self.snapshot);
+        self.revisions = delta.apply(s);
+        if media {
+            self.media_ids = Arc::new(s.media.iter().map(|m| m.id).collect());
+        }
+        if media || search {
+            self.index = Self::search(s);
+        }
+        if media || recipes {
+            self.playlist_media_choices = editor::prepare_media_choices(s);
+        }
+        if media || icons {
+            self.playlist_icon_choices = pixelart::prepare_icon_choices(s);
+        }
+        if rows {
+            self.playlist_rows = Arc::new(editor::playlist_rows(s));
+        }
+        self
     }
 }
 impl Render for AppView {
@@ -1403,6 +1533,7 @@ impl Render for AppView {
         };
         let nav = sidebar(self, cx);
         let activity = self.transfer_status();
+        let warning = self.snapshot.scheduler_warning.as_ref();
         let frame = div()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1475,20 +1606,26 @@ impl Render for AppView {
                     .py(px(3.))
                     .border_t_2()
                     .border_color(theme::c(theme::DIVIDER))
-                    .children((activity.is_none() || self.error.is_some()).then(|| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::c(if self.error.is_some() {
-                                theme::ROSE.ink
-                            } else {
-                                theme::MUTED
-                            }))
-                            .truncate()
-                            .child(self.status.clone())
-                    }))
+                    .children(
+                        (activity.is_none() || self.error.is_some() || warning.is_some()).then(
+                            || {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::c(
+                                        if self.error.is_some() || warning.is_some() {
+                                            theme::ROSE.ink
+                                        } else {
+                                            theme::MUTED
+                                        },
+                                    ))
+                                    .truncate()
+                                    .child(warning.unwrap_or(&self.status).clone())
+                            },
+                        ),
+                    )
                     .children(activity.map(|(label, more)| {
                         div()
                             .id("transfer-status")
@@ -2013,5 +2150,73 @@ mod tests {
         );
         assert_eq!(files, [album.join("CD 1/b.FLAC"), album.join("CD 2/a.mp3")]);
         assert_eq!((ignored, failed), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::{InterfaceDelta, InterfacePart, PreparedSnapshot, Snapshot};
+    use std::sync::Arc;
+    use yoto_domain::*;
+    use yoto_infra::projection::JobUpdate;
+
+    #[test]
+    fn progress_reuses_snapshot_and_all_picker_caches() {
+        let id = JobId::new();
+        let mut s = Snapshot::default();
+        s.jobs.push(Job {
+            id,
+            request: JobRequest::Encode {
+                recipe: RecipeId::new(),
+            },
+            state: JobState::Running {
+                phase: JobPhase::Analyzing,
+            },
+            attempts: 1,
+            created: 0,
+            checkpoint: None,
+            dismissed: false,
+        });
+        let p = PreparedSnapshot::new(s, vec![]);
+        let before = p.snapshot.clone();
+        let index = p.index.clone();
+        let choices = p.playlist_media_choices.clone();
+        let icons = p.playlist_icon_choices.clone();
+        let rows = p.playlist_rows.clone();
+        let ids = p.media_ids.clone();
+        let mut p = p.refresh(InterfaceDelta {
+            revisions: vec![1],
+            parts: vec![InterfacePart::JobUpdates(vec![JobUpdate {
+                id,
+                state: JobState::Running {
+                    phase: JobPhase::Encoding,
+                },
+                attempts: 1,
+                checkpoint: Some(JobPhase::Encoding),
+                dismissed: false,
+            }])],
+        });
+        assert!(Arc::ptr_eq(&before, &p.snapshot));
+        drop(before);
+        p.pending
+            .take()
+            .unwrap()
+            .apply(Arc::get_mut(&mut p.snapshot).unwrap());
+        assert!(matches!(
+            p.snapshot.jobs[0].state,
+            JobState::Running {
+                phase: JobPhase::Encoding
+            }
+        ));
+        assert!(Arc::ptr_eq(&choices, &p.playlist_media_choices));
+        let p = p.refresh(InterfaceDelta {
+            revisions: vec![2],
+            parts: vec![InterfacePart::Recipes(vec![])],
+        });
+        assert!(!Arc::ptr_eq(&choices, &p.playlist_media_choices));
+        assert!(Arc::ptr_eq(&icons, &p.playlist_icon_choices));
+        assert!(Arc::ptr_eq(&index, &p.index));
+        assert!(Arc::ptr_eq(&ids, &p.media_ids));
+        assert!(Arc::ptr_eq(&rows, &p.playlist_rows));
     }
 }

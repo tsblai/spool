@@ -14,6 +14,15 @@ pub struct InterfaceDelta {
     pub parts: Vec<InterfacePart>,
 }
 #[derive(Serialize, Deserialize)]
+pub struct JobUpdate {
+    pub id: JobId,
+    pub state: JobState,
+    pub attempts: u32,
+    pub checkpoint: Option<JobPhase>,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+#[derive(Serialize, Deserialize)]
 pub enum InterfacePart {
     Podcasts(BTreeMap<String, PodcastFeed>),
     LibraryNames(BTreeMap<String, String>),
@@ -21,6 +30,8 @@ pub enum InterfacePart {
     Recipes(Vec<MediaRecipe>),
     Playlists(Vec<Playlist>),
     Jobs(Vec<Job>),
+    JobUpdates(Vec<JobUpdate>),
+    Scheduler(Option<String>),
     Accounts(Vec<Account>),
     Mappings(Vec<PublicationMapping>),
     Bindings(Vec<PublicationBinding>),
@@ -43,7 +54,18 @@ impl InterfaceDelta {
                 InterfacePart::Media(v) => snapshot.media = v,
                 InterfacePart::Recipes(v) => snapshot.recipes = v,
                 InterfacePart::Playlists(v) => snapshot.playlists = v,
+                InterfacePart::Scheduler(v) => snapshot.scheduler_warning = v,
                 InterfacePart::Jobs(v) => snapshot.jobs = v,
+                InterfacePart::JobUpdates(updates) => {
+                    for job in updates {
+                        if let Some(old) = snapshot.jobs.iter_mut().find(|j| j.id == job.id) {
+                            old.state = job.state;
+                            old.attempts = job.attempts;
+                            old.checkpoint = job.checkpoint;
+                            old.dismissed = job.dismissed;
+                        }
+                    }
+                }
                 InterfacePart::Accounts(v) => snapshot.accounts = v,
                 InterfacePart::Mappings(v) => snapshot.mappings = v,
                 InterfacePart::Bindings(v) => snapshot.bindings = v,
@@ -69,17 +91,25 @@ impl InterfaceDelta {
     }
 }
 impl Service {
-    fn interface_revisions(&self) -> Result<Vec<u64>> {
+    fn interface_revisions(&self, since: &[u64]) -> Result<Vec<u64>> {
         let mut versions = Table::ALL
             .iter()
             .map(|t| self.db.table_generation(*t))
             .collect::<Vec<_>>();
         versions.push(self.remote.lock().map_err(storage)?.generation + 1);
+        versions.push(self.scheduler_status.lock().map_err(storage)?.0);
+        if since.len() == versions.len() + 3
+            && since[Table::Job as usize] == versions[Table::Job as usize]
+        {
+            versions.extend_from_slice(&since[versions.len()..]);
+        } else {
+            versions.extend(self.db.job_clock()?);
+        }
         Ok(versions)
     }
     pub fn interface_changes(&self, since: &[u64]) -> Result<InterfaceDelta> {
         for _ in 0..5 {
-            let versions = self.interface_revisions()?;
+            let versions = self.interface_revisions(since)?;
             let changed = |table: Table| since.get(table as usize) != versions.get(table as usize);
             let remote_changed = since.get(Table::ALL.len()) != versions.get(Table::ALL.len());
             let mut parts = vec![];
@@ -96,8 +126,20 @@ impl Service {
             if changed(Table::Playlist) {
                 parts.push(InterfacePart::Playlists(self.db.list(Table::Playlist)?));
             }
-            if changed(Table::Job) {
+            let scheduler = Table::ALL.len() + 1;
+            if since.get(scheduler) != versions.get(scheduler) {
+                parts.push(InterfacePart::Scheduler(
+                    self.scheduler_status.lock().map_err(storage)?.1.clone(),
+                ));
+            }
+            let clock = scheduler + 1;
+            let layout_changed = since.get(clock + 1) != versions.get(clock + 1);
+            if layout_changed || since.get(clock).is_none_or(|seq| *seq > versions[clock]) {
                 parts.push(InterfacePart::Jobs(self.db.jobs_page(0, 200)?));
+            } else if since[clock] != versions[clock] {
+                parts.push(InterfacePart::JobUpdates(
+                    self.db.changed_jobs(since[clock])?,
+                ));
             }
             if changed(Table::Account) || remote_changed {
                 let remote = self.remote.lock().map_err(storage)?;
@@ -124,20 +166,28 @@ impl Service {
                     sync: current.map(|c| c.sync.clone()).unwrap_or_default(),
                 });
             }
-            if remote_changed || changed(Table::Mapping) || changed(Table::Job) {
+            if remote_changed
+                || changed(Table::Mapping)
+                || since.get(clock + 2) != versions.get(clock + 2)
+            {
                 let active = self.remote.lock().map_err(storage)?.active.clone();
                 let states = if let Some(active) = active {
-                    MediaSyncState::project_all(
-                        &active,
-                        &self.db.list(Table::Mapping)?,
-                        &self.db.list(Table::Job)?,
-                    )
+                    let mut states = self.db.recipe_states(&active)?;
+                    for m in self
+                        .db
+                        .list::<PublicationMapping>(Table::Mapping)?
+                        .into_iter()
+                        .filter(|m| m.account == active)
+                    {
+                        states.insert(m.recipe, MediaSyncState::Uploaded { media: m.media });
+                    }
+                    states
                 } else {
                     BTreeMap::new()
                 };
                 parts.push(InterfacePart::Sync(states));
             }
-            if versions == self.interface_revisions()? {
+            if versions == self.interface_revisions(&versions)? {
                 return Ok(InterfaceDelta {
                     revisions: versions,
                     parts,

@@ -17,18 +17,22 @@ pub struct Database {
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum InjectedWrite {
+    FinalJob,
     Receipt,
     Verifying,
     Binding,
 }
 /// The catalogue schema this application writes, set by the last migration.
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 /// Migrations from schema 1, in order: the first one brings the catalogue to schema 2.
-const UPGRADES: [&str; 3] = [
+const UPGRADES: [&str; 4] = [
     include_str!("../../../db/migrations/002.sql"),
     include_str!("../../../db/migrations/003.sql"),
     include_str!("../../../db/migrations/004.sql"),
+    include_str!("../../../db/migrations/005.sql"),
 ];
+#[path = "job_index.rs"]
+mod job_index;
 impl Database {
     pub(crate) fn podcasts(&self) -> Result<std::collections::BTreeMap<String, PodcastFeed>> {
         let c = self.lock()?;
@@ -163,7 +167,7 @@ impl Database {
     }
     #[cfg(test)]
     pub(crate) fn open_injected_upgrade(path: &Path, key: &[u8; 32], sql: &str) -> Result<Self> {
-        Self::open_with_upgrades(path, key, &[sql, UPGRADES[1], UPGRADES[2]])
+        Self::open_with_upgrades(path, key, &[sql, UPGRADES[1], UPGRADES[2], UPGRADES[3]])
     }
     fn open_with_upgrades(path: &Path, key: &[u8; 32], upgrades: &[&str]) -> Result<Self> {
         let mut c = Connection::open(path).map_err(storage)?;
@@ -275,6 +279,9 @@ impl Database {
         let mut failure = self.injected_failure.lock().map_err(storage)?;
         let value: serde_json::Value = serde_json::from_str(json).map_err(storage)?;
         let matches = match (&*failure, table) {
+            (Some(InjectedWrite::FinalJob), Table::Job) => {
+                value["value"]["state"].get("Failed").is_some()
+            }
             (Some(InjectedWrite::Receipt), Table::Remote) => {
                 value["value"]["outcome"].get("Accepted").is_some()
             }
@@ -285,7 +292,12 @@ impl Database {
             }
             (Some(InjectedWrite::Binding), Table::Binding) => true,
             (
-                Some(InjectedWrite::Receipt | InjectedWrite::Verifying | InjectedWrite::Binding)
+                Some(
+                    InjectedWrite::FinalJob
+                    | InjectedWrite::Receipt
+                    | InjectedWrite::Verifying
+                    | InjectedWrite::Binding,
+                )
                 | None,
                 _,
             ) => false,
@@ -567,7 +579,7 @@ impl Database {
             .map_err(storage)?;
         }
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Job, Table::Remote]);
         Ok(())
     }
     /// A detail refresh replaces only the confirmed cache; a publication in
@@ -620,7 +632,7 @@ impl Database {
         binding.revision = revision;
         tx.execute("INSERT INTO bindings(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",params![format!("{}:{}",binding.account,binding.playlist),serde_json::to_string(&Envelope{version:1,value:&binding}).map_err(storage)?]).map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Playlist, Table::Binding]);
         Ok(playlist.id)
     }
     pub fn cloud_playlist_pending(
@@ -679,7 +691,7 @@ impl Database {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Playlist, Table::Binding, Table::Remote]);
         Ok(())
     }
     pub fn guard_publication(&self, job: &Job) -> Result<()> {
@@ -693,11 +705,19 @@ impl Database {
         account: &AccountId,
         playlist: PlaylistId,
     ) -> Result<Option<CardId>> {
-        let jobs = self.list::<Job>(Table::Job)?;
-        for job in jobs.iter().rev() {
-            if matches!(&job.request, JobRequest::Publish { account:a, snapshot } if a==account && snapshot.id==playlist)
-                && let Some(PublicationOutcome::Confirmed { card, .. }) =
-                    self.publication_outcome(job)?
+        let c = self.lock()?;
+        let mut q = c
+            .prepare(
+                "SELECT payload FROM jobs WHERE account=?1 AND playlist=?2 ORDER BY rowid DESC",
+            )
+            .map_err(storage)?;
+        let mut rows = q
+            .query(params![account.as_str(), playlist.to_string()])
+            .map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let job: Job = decode(&row.get::<_, String>(0).map_err(storage)?)?;
+            if let Some(PublicationOutcome::Confirmed { card, .. }) =
+                read_publication_outcome(&c, &job)?
             {
                 return Ok(Some(card));
             }
@@ -809,7 +829,7 @@ impl Database {
             tx.execute(&format!("INSERT INTO {}(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", table.name()), params![id,json]).map_err(storage)?;
         }
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Playlist, Table::Binding, Table::Job, Table::Remote]);
         Ok(())
     }
     pub fn update_media_metadata(&self, id: MediaId, metadata: &MediaMetadata) -> Result<()> {
@@ -838,7 +858,7 @@ impl Database {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Media]);
         Ok(())
     }
     pub fn update_media_icon(&self, id: MediaId, icon: Option<IconReference>) -> Result<()> {
@@ -867,7 +887,7 @@ impl Database {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Media]);
         Ok(())
     }
     /// Record the chapters marked on a media; the caller validated them against its audio.
@@ -894,7 +914,7 @@ impl Database {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Media]);
         Ok(())
     }
     pub fn add_recipe(&self, recipe: &MediaRecipe) -> Result<()> {
@@ -939,7 +959,7 @@ impl Database {
         )
         .map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Media, Table::Recipe]);
         Ok(())
     }
     fn write_import(
@@ -1041,7 +1061,7 @@ impl Database {
         m.chapters = fresh.chapters;
         Self::write_import(&tx, &m, original, &recipe, waveform)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Media, Table::Recipe, Table::Asset, Table::Remote]);
         Ok(())
     }
     pub fn finish_import(
@@ -1066,7 +1086,13 @@ impl Database {
         .map_err(storage)?;
         tx.execute("INSERT INTO jobs(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",params![job.id.to_string(),payload]).map_err(storage)?;
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[
+            Table::Media,
+            Table::Recipe,
+            Table::Asset,
+            Table::Remote,
+            Table::Job,
+        ]);
         Ok(())
     }
     pub fn delete_media(
@@ -1137,7 +1163,7 @@ impl Database {
             .map_err(storage)?;
         }
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Recipe, Table::Asset, Table::Job]);
         Ok(asset.id)
     }
     /// Deletes every media that can go and keeps the others (still in a playlist, used by a
@@ -1186,7 +1212,7 @@ impl Database {
             tx.execute(&format!("INSERT INTO {}(id,payload) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",table.name()),params![id,serde_json::to_string(&Envelope{version:1,value}).map_err(storage)?]).map_err(storage)?;
         }
         tx.commit().map_err(storage)?;
-        self.changed();
+        self.changed_tables(&[Table::Remote, Table::Asset]);
         Ok(())
     }
     pub fn release_draft_asset(&self, asset: AssetId) -> Result<()> {
@@ -1286,8 +1312,10 @@ impl Database {
         }
         // Keep only a minimal ambiguity tombstone; it prevents a new POST after reconnection.
         let jobs = {
-            let mut q = tx.prepare("SELECT payload FROM jobs").map_err(storage)?;
-            q.query_map([], |r| r.get::<_, String>(0))
+            let mut q = tx
+                .prepare("SELECT payload FROM jobs WHERE account=?1")
+                .map_err(storage)?;
+            q.query_map([account.as_str()], |r| r.get::<_, String>(0))
                 .map_err(storage)?
                 .map(|r| decode::<Job>(&r.map_err(storage)?))
                 .collect::<Result<Vec<_>>>()?
@@ -1837,10 +1865,12 @@ fn publication_guard(c: &Connection, job: &Job, runner: bool) -> Result<()> {
         return Err(Failure::Validation(messages::PUBLICATION_DURABLE.into()));
     }
     let mut q = c
-        .prepare("SELECT payload FROM jobs ORDER BY rowid")
+        .prepare("SELECT payload FROM jobs WHERE account=?1 AND playlist=?2 AND state!='Completed' ORDER BY rowid")
         .map_err(storage)?;
     let rows = q
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map(params![account.as_str(), snapshot.id.to_string()], |r| {
+            r.get::<_, String>(0)
+        })
         .map_err(storage)?;
     for row in rows {
         let other: Job = decode(&row.map_err(storage)?)?;
@@ -1878,10 +1908,12 @@ fn cloud_playlist_pending(
     playlist: PlaylistId,
 ) -> Result<bool> {
     let mut query = connection
-        .prepare("SELECT payload FROM jobs")
+        .prepare("SELECT payload FROM jobs WHERE account=?1 AND playlist=?2 AND state!='Completed'")
         .map_err(storage)?;
     for row in query
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map(params![account.as_str(), playlist.to_string()], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(storage)?
     {
         let job: Job = decode(&row.map_err(storage)?)?;

@@ -181,7 +181,7 @@ impl PlaylistPicker {
         let runtime = view.runtime.clone();
         let base = view.snapshot.clone();
         let previous = view.revisions.clone();
-        let worker_base = base.clone();
+        let worker_base = view.prepared();
         let account = self.account.clone();
         let handle = self.window;
         self.phase = Phase::Loading;
@@ -199,13 +199,9 @@ impl PlaylistPicker {
                         ));
                     };
                     let delta = service.interface_changes(previous).await?;
-                    let prepared = tokio::task::spawn_blocking(move || {
-                        let mut snapshot = (*worker_base).clone();
-                        let revisions = delta.apply(&mut snapshot);
-                        PreparedSnapshot::new(snapshot, revisions)
-                    })
-                    .await
-                    .map_err(|error| Failure::Storage(error.to_string()))?;
+                    let prepared = tokio::task::spawn_blocking(move || worker_base.refresh(delta))
+                        .await
+                        .map_err(|error| Failure::Storage(error.to_string()))?;
                     Ok::<_, Failure>((id, prepared))
                 })
                 .await;

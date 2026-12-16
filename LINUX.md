@@ -28,6 +28,22 @@ The system provides /usr/bin/ffmpeg and /usr/bin/ffprobe. Leave YOTO_DEV_TOOLS
 unset for this setup. A tools directory beside the binary requires the upstream
 manifest and integrity checks.
 
+## Background jobs and catalogue upgrades
+
+On first launch with catalogue schema 5, Spool backs up an older catalogue
+and its audio in the library’s `backups` directory before migrating. Allow
+space for a copy of the library. Close older Spool processes before opening
+the upgraded catalogue. Earlier versions cannot open schema 5.
+
+The scheduler checks indexed due times and waits for queue changes between
+retries. Completed jobs stay in the same database for recovery and publication
+history. Imports shows the latest 200 jobs, with older entries on earlier
+pages. Dismissing an entry preserves the publication record.
+
+The status bar reports scheduler errors during retries. A failed final write
+retries saving the result without repeating the operation. If a publication
+was interrupted, check **Imports** for reconciliation before uploading again.
+
 ## Library cards
 
 Drop files or folders anywhere in Spool. The scanner includes nested disc

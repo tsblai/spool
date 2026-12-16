@@ -30,6 +30,8 @@ pub struct Snapshot {
     pub recipes: Vec<MediaRecipe>,
     pub playlists: Vec<Playlist>,
     pub jobs: Vec<Job>,
+    #[serde(default)]
+    pub scheduler_warning: Option<String>,
     pub accounts: Vec<Account>,
     pub remote: Vec<RemoteCard>,
     pub devices: Vec<Device>,
@@ -428,6 +430,7 @@ pub struct Service {
     pub api: YotoGateway,
     snapshot_bytes: Mutex<Option<(String, Arc<Vec<u8>>)>>,
     pub(crate) interface_bytes: Mutex<Option<InterfaceBytes>>,
+    pub(crate) scheduler_status: Mutex<(u64, Option<String>)>,
     notify: Notify,
     _lock: File,
     preview: std::sync::mpsc::Sender<PreviewCommand>,
@@ -744,6 +747,7 @@ impl Service {
             snapshot_bytes: Mutex::new(None),
             interface_bytes: Mutex::new(None),
             notify: Notify::new(),
+            scheduler_status: Mutex::new((1, None)),
             _lock: lock,
             preview: tx,
             playback,
@@ -762,7 +766,10 @@ impl Service {
             update_gate: tokio::sync::RwLock::new(()),
             update_shutdown: false.into(),
         });
-        for mut job in service.db.list::<Job>(Table::Job)? {
+        for mut job in service.db.indexed_jobs(
+            "state='Running' OR (account IS NOT NULL AND state!='Completed')",
+            [],
+        )? {
             match service.db.publication_outcome(&job)? {
                 Some(PublicationOutcome::Possible | PublicationOutcome::Accepted { .. }) => {
                     job.state = JobState::Reconciling;
@@ -806,9 +813,10 @@ impl Service {
     }
     pub fn revision(&self) -> Result<String> {
         Ok(format!(
-            "{}:{}",
+            "{}:{}:{}",
             self.db.generation(),
-            self.remote.lock().map_err(storage)?.generation
+            self.remote.lock().map_err(storage)?.generation,
+            self.scheduler_status.lock().map_err(storage)?.0
         ))
     }
     pub fn snapshot_chunk(
@@ -865,6 +873,7 @@ impl Service {
             recipes: self.db.list(Table::Recipe)?,
             playlists: self.db.list(Table::Playlist)?,
             jobs: self.db.list(Table::Job)?,
+            scheduler_warning: self.scheduler_status.lock().map_err(storage)?.1.clone(),
             accounts: self.displayed_accounts(&remote)?,
             remote: current.cards.clone(),
             devices: current.devices.clone(),
@@ -927,7 +936,10 @@ impl Service {
         {
             return Err(Failure::Validation(messages::RESTART_PENDING.into()));
         }
-        for job in self.db.list::<Job>(Table::Job)? {
+        for job in self
+            .db
+            .indexed_jobs("state IN ('Queued','Running','Retry','Reconciling')", [])?
+        {
             match job.state {
                 JobState::Queued
                 | JobState::Running { .. }
@@ -958,87 +970,156 @@ impl Service {
         }
         let _ = self.stop_preview();
     }
+    fn scheduler_warning(&self, message: Option<String>) {
+        if let Ok(mut status) = self.scheduler_status.lock()
+            && status.1 != message
+        {
+            status.0 = status.0.wrapping_add(1);
+            status.1 = message;
+        }
+    }
+
     pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let service = self.clone();
+        let owner = self.clone();
         tokio::spawn(async move {
-            // Scan one legacy original at a time. Dropping the worker stops the scan.
-            let scan = service.clone();
-            let service_for_scan = service.clone();
-            let scanner = tokio::spawn(async move {
-                let Ok(Ok(items)) =
-                    tokio::task::spawn_blocking(move || scan.db.list::<MediaItem>(Table::Media))
-                        .await
-                else {
-                    return;
-                };
-                for item in items.into_iter().filter(|m| {
-                    !m.podcast()
-                        && m.album
-                            .as_ref()
-                            .is_none_or(|a| a.position.is_none() || !a.artwork_checked)
-                }) {
-                    let scan = service_for_scan.clone();
-                    let _ = tokio::task::spawn_blocking(move || -> Result<()> {
-                        let _assets = scan.protect_assets()?;
-                        let lease = scan.store.materialize(&scan.asset(item.original)?)?;
-                        let (_, tags) = scan.tools.probe_import(lease.path())?;
-                        let icon = if item.icon.is_none()
-                            && !item.album.as_ref().is_some_and(|a| a.artwork_checked)
-                        {
-                            tags.cover
-                                .and_then(|i| scan.album_icon(lease.path(), i).ok())
-                        } else {
-                            None
-                        };
-                        scan.db.set_album(item.id, item.original, &tags.album, icon)
-                    })
-                    .await;
-                }
-            });
-            struct AbortScan(tokio::task::JoinHandle<()>);
-            impl Drop for AbortScan {
-                fn drop(&mut self) {
-                    self.0.abort();
-                }
-            }
-            let _scanner = AbortScan(scanner);
-            let mut organized = None;
+            let mut delay = 1;
             loop {
-                let generations = [Table::Media, Table::Recipe, Table::Playlist, Table::Asset]
-                    .map(|t| service.db.table_generation(t));
-                if !service.store.encrypted && organized != Some(generations) {
-                    let owner = service.clone();
-                    match tokio::task::spawn_blocking(move || owner.store.organize(&owner.db)).await
-                    {
-                        Ok(Ok(())) => organized = Some(generations),
-                        _ => eprintln!("Unable to organize library assets"),
-                    }
-                }
-                let db = service.clone();
-                let jobs = tokio::task::spawn_blocking(move || db.db.list::<Job>(Table::Job)).await;
-                let jobs = match jobs {
-                    Ok(Ok(j)) => j,
-                    Ok(Err(_)) | Err(_) => break,
-                };
-                for job in jobs {
-                    let due = match &job.state {
-                        JobState::Queued => true,
-                        JobState::Retry { at, .. } => *at <= now(),
-                        JobState::Running { .. }
-                        | JobState::WaitingForAuthentication
-                        | JobState::Conflict { .. }
-                        | JobState::Reconciling
-                        | JobState::Completed { .. }
-                        | JobState::Failed { .. }
-                        | JobState::Cancelled => false,
-                    };
-                    if due {
-                        service.run_job(job).await;
-                    }
-                }
-                tokio::select! {_ = service.notify.notified()=>{},_ = tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+                let mut tasks = tokio::task::JoinSet::new();
+                tasks.spawn(owner.clone().scheduler_loop());
+                let exit = tasks.join_next().await;
+                eprintln!("Job scheduler exited ({exit:?}), restarting in {delay}s");
+                owner.scheduler_warning(Some(
+                    "Background scheduler interrupted. Restarting…".into(),
+                ));
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(30);
             }
         })
+    }
+    async fn scheduler_loop(self: Arc<Self>) {
+        let service = self;
+        // Scan one legacy original at a time. Dropping the worker stops the scan.
+        let scan = service.clone();
+        let service_for_scan = service.clone();
+        let scanner = tokio::spawn(async move {
+            let Ok(Ok(items)) =
+                tokio::task::spawn_blocking(move || scan.db.list::<MediaItem>(Table::Media)).await
+            else {
+                return;
+            };
+            for item in items.into_iter().filter(|m| {
+                !m.podcast()
+                    && m.album
+                        .as_ref()
+                        .is_none_or(|a| a.position.is_none() || !a.artwork_checked)
+            }) {
+                let scan = service_for_scan.clone();
+                let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                    let _assets = scan.protect_assets()?;
+                    let lease = scan.store.materialize(&scan.asset(item.original)?)?;
+                    let (_, tags) = scan.tools.probe_import(lease.path())?;
+                    let icon = if item.icon.is_none()
+                        && !item.album.as_ref().is_some_and(|a| a.artwork_checked)
+                    {
+                        tags.cover
+                            .and_then(|i| scan.album_icon(lease.path(), i).ok())
+                    } else {
+                        None
+                    };
+                    scan.db.set_album(item.id, item.original, &tags.album, icon)
+                })
+                .await;
+            }
+        });
+        struct AbortScan(tokio::task::JoinHandle<()>);
+        impl Drop for AbortScan {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _scanner = AbortScan(scanner);
+        let mut organized = None;
+        // Changes to the queue invalidate the deadline, including writes from other sessions.
+        let mut idle: Option<(u64, Option<u64>)> = None;
+        let mut delay = 1;
+        loop {
+            let generations = [Table::Media, Table::Recipe, Table::Playlist, Table::Asset]
+                .map(|t| service.db.table_generation(t));
+            if !service.store.encrypted && organized != Some(generations) {
+                let owner = service.clone();
+                match tokio::task::spawn_blocking(move || owner.store.organize(&owner.db)).await {
+                    Ok(Ok(())) => organized = Some(generations),
+                    _ => eprintln!("Unable to organize library assets"),
+                }
+            }
+            let generation = service.db.table_generation(Table::Job);
+            if idle
+                .is_some_and(|(version, at)| generation == version && at.is_none_or(|t| t > now()))
+            {
+                tokio::select! {_ = service.notify.notified()=>{},_ = tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+                continue;
+            }
+            let db = service.clone();
+            let read = tokio::task::spawn_blocking(move || -> Result<_> {
+                let job = db.db.next_job(now())?;
+                let wake = if job.is_none() {
+                    db.db.next_wake()?
+                } else {
+                    None
+                };
+                Ok((job, wake))
+            })
+            .await
+            .map_err(storage)
+            .and_then(|r| r);
+            let next = match read {
+                Ok((job, wake)) => {
+                    delay = 1;
+                    service.scheduler_warning(None);
+                    idle = job.is_none().then_some((generation, wake));
+                    job
+                }
+                Err(error) => {
+                    service
+                        .scheduler_warning(Some("Unable to read the job queue. Retrying…".into()));
+                    eprintln!("Job scheduler read failed ({error}), retrying in {delay}s");
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(30);
+                    continue;
+                }
+            };
+            if let Some(job) = next {
+                // JoinSet aborts the worker if the owner shuts down. A panic in a
+                // single job must not terminate the dispatcher or replay its effects.
+                let id = job.id;
+                let mut worker = tokio::task::JoinSet::new();
+                let owner = service.clone();
+                worker.spawn(async move { owner.run_job(job).await });
+                if let Some(Err(error)) = worker.join_next().await {
+                    eprintln!("Background job {id} interrupted: {error}");
+                    if let Ok(mut active) = service.jobs.lock() {
+                        active.remove(&id);
+                    }
+                    service
+                        .retry_job_io(id, "record interrupted job", || {
+                            let Some(mut job) =
+                                service.db.get::<Job>(Table::Job, &id.to_string())?
+                            else {
+                                return Ok(());
+                            };
+                            job.state = if matches!(job.request, JobRequest::Publish { .. }) {
+                                JobState::Reconciling
+                            } else {
+                                JobState::Failed {
+                                    failure: storage("Background job interrupted"),
+                                }
+                            };
+                            service.db.finish_attempt(&job)
+                        })
+                        .await;
+                }
+            }
+        }
     }
     fn account_session(&self, account: &AccountId) -> Result<Arc<AccountSession>> {
         if self
@@ -1192,7 +1273,10 @@ impl Service {
             let _login = self.login_gate.write().await;
             let session = self.account_session(account)?;
             session.cancel();
-            for job in self.db.list::<Job>(Table::Job)? {
+            for job in self
+                .db
+                .indexed_jobs("account=?1 AND state='Running'", [account.as_str()])?
+            {
                 if matches!(&job.request,JobRequest::Publish{account:a,..} if a==account)
                     && let Some(flag) = self.jobs.lock().map_err(storage)?.get(&job.id)
                 {
@@ -1285,7 +1369,10 @@ impl Service {
             Command::Connect => {
                 let account = self.auth.login().await?;
                 self.connected_account(account.clone()).await?;
-                for mut job in self.db.list::<Job>(Table::Job)? {
+                for mut job in self.db.indexed_jobs(
+                    "account=?1 AND state='WaitingForAuthentication'",
+                    [account.id.as_str()],
+                )? {
                     match job.state {
                         JobState::WaitingForAuthentication => {
                             if matches!(&job.request,JobRequest::Publish{account:id,..} if id==&account.id)
@@ -3041,12 +3128,36 @@ impl Service {
         job.state = JobState::Running { phase };
         self.save_job(job)
     }
+    async fn retry_job_io<T>(
+        &self,
+        id: JobId,
+        operation: &str,
+        mut action: impl FnMut() -> Result<T>,
+    ) -> T {
+        let mut delay = 1;
+        loop {
+            match action() {
+                Ok(result) => {
+                    self.scheduler_warning(None);
+                    return result;
+                }
+                Err(error) => {
+                    self.scheduler_warning(Some(format!(
+                        "Background job could not {operation}. Retrying…"
+                    )));
+                    eprintln!("Job {id} could not {operation} ({error}), retrying in {delay}s");
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(30);
+                }
+            }
+        }
+    }
     async fn run_job(self: &Arc<Self>, mut job: Job) {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.insert(job.id, cancel.clone());
         }
-        job.attempts += 1;
+        job.attempts = job.attempts.saturating_add(1);
         let account_session = match &job.request {
             JobRequest::Publish { account, .. } => self.account_session(account).ok(),
             JobRequest::Import { .. } | JobRequest::Encode { .. } => None,
@@ -3057,7 +3168,26 @@ impl Service {
         } else {
             self.process_job(&mut job, cancel.clone()).await
         };
-        let outcome = self.db.publication_outcome(&job).ok().flatten();
+        // A permanently unreadable receipt must not hold the queue indefinitely.
+        // Leave this publication for reconciliation rather than risking a second POST.
+        let mut reads = 0;
+        let receipt = self
+            .retry_job_io(job.id, "read publication receipt", || {
+                reads += 1;
+                match self.db.publication_outcome(&job) {
+                    Err(e) if reads >= 3 => {
+                        eprintln!("Cannot verify publication {}: {e}", job.id);
+                        Ok(Err(e))
+                    }
+                    Err(e) => Err(e),
+                    Ok(value) => Ok(Ok(value)),
+                }
+            })
+            .await;
+        let (outcome, result) = match receipt {
+            Ok(outcome) => (outcome, result),
+            Err(_) => (Some(PublicationOutcome::Possible), Err(Failure::Ambiguous)),
+        };
         let failure = result.as_ref().err().map(ToString::to_string);
         let result = if cancel.load(std::sync::atomic::Ordering::SeqCst)
             && !outcome.as_ref().is_some_and(|o| o.uncertain())
@@ -3116,12 +3246,16 @@ impl Service {
             eprintln!("Yoto publication {} left to verify: {failure}", job.id);
         }
         job.state = state;
-        if !account_session
-            .as_ref()
-            .is_some_and(|s| s.cancelled.load(std::sync::atomic::Ordering::SeqCst))
-        {
-            let _ = self.save_job(&job);
-        }
+        self.retry_job_io(job.id, "persist final state", || {
+            if account_session
+                .as_ref()
+                .is_some_and(|s| s.cancelled.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                return Ok(());
+            }
+            self.db.finish_attempt(&job)
+        })
+        .await;
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.remove(&job.id);
         }
