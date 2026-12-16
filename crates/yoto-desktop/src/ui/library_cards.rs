@@ -336,13 +336,10 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 cx,
             ));
     }
-    if !view.selected_media_set.is_empty() || view.selected_media.is_some() {
-        row = row.child(book_actions(view, cx));
-    }
     row.into_any_element()
 }
 
-fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
+pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
     use gpui_kit::component::{
         WindowExt,
         menu::{DropdownMenu, PopupMenuItem},
@@ -369,7 +366,7 @@ fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement +
     let owner = cx.entity().downgrade();
     let add = theme::pill(
         Button::new("assign-book").label(label("Add to a book", "Ajouter à un livre")),
-        Look::Outline,
+        Look::OnDark,
         Height::Small,
         books.is_empty(),
         cx,
@@ -455,12 +452,17 @@ fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl IntoElement +
                         )
                 });
             })),
-        Look::Primary,
+        Look::OnDark,
         Height::Small,
         false,
         cx,
     );
-    div().flex().gap(px(8.)).child(add).child(create)
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(add)
+        .child(create)
 }
 
 #[derive(Clone)]

@@ -325,11 +325,8 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 .child(header)
                 .children((count > 0).then(|| library_controls(view, cx)))
                 .children(
-                    (count > 0
-                        && (view.library_card.is_some()
-                            || !view.selected_media_set.is_empty()
-                            || view.selected_media.is_some()))
-                    .then(|| library_cards::nav(view, cx)),
+                    (count > 0 && view.library_card.is_some())
+                        .then(|| library_cards::nav(view, cx)),
                 )
                 .when(
                     view.rescan_book.is_some() && view.library_card == view.rescan_book,
@@ -491,8 +488,7 @@ fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement 
     })
 }
 
-/// The dark bar floating over the list: what is selected and what can be done with it.
-/// Without a ticked audio it offers to send the open audio to a chosen playlist.
+/// Keep actions together and reserve space for wrapped buttons beside the audio editor.
 fn selection_bar(view: &AppView, cx: &mut Context<AppView>) -> Option<AnyElement> {
     let ticked = view.selected_media_set.len();
     let open = view
@@ -510,11 +506,10 @@ fn selection_bar(view: &AppView, cx: &mut Context<AppView>) -> Option<AnyElement
         ),
     };
     let mut bar = div()
-        .absolute()
-        .left(px(28.))
-        .right(px(28.))
-        .bottom(px(20.))
-        .h(px(60.))
+        .flex_shrink_0()
+        .flex_wrap()
+        .py(px(10.))
+        .mb(px(16.))
         .rounded(px(20.))
         .bg(theme::c(theme::INK))
         .text_color(theme::c(theme::SURFACE))
@@ -527,7 +522,7 @@ fn selection_bar(view: &AppView, cx: &mut Context<AppView>) -> Option<AnyElement
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(88.))
                 .truncate()
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .child(label),
@@ -542,7 +537,7 @@ fn selection_bar(view: &AppView, cx: &mut Context<AppView>) -> Option<AnyElement
                         cx.notify();
                     })),
                 Look::OnDark,
-                Height::Medium,
+                Height::Small,
                 false,
                 cx,
             ))
@@ -576,20 +571,24 @@ fn selection_bar(view: &AppView, cx: &mut Context<AppView>) -> Option<AnyElement
                         );
                     })),
                 Look::OnDarkDanger,
-                Height::Medium,
+                Height::Small,
                 false,
                 cx,
             ));
     }
-    bar = bar.child(theme::pill(
-        Button::new("add-selected-audio-to-playlist")
-            .label(tr!("Ajouter à une playlist"))
-            .on_click(cx.listener(|view, _, window, cx| playlist_picker::open(view, window, cx))),
-        Look::Primary,
-        Height::Medium,
-        view.snapshot.active_account.is_none(),
-        cx,
-    ));
+    bar = bar
+        .child(library_cards::book_actions(view, cx))
+        .child(theme::pill(
+            Button::new("add-selected-audio-to-playlist")
+                .label(tr!("Ajouter à une playlist"))
+                .on_click(
+                    cx.listener(|view, _, window, cx| playlist_picker::open(view, window, cx)),
+                ),
+            Look::Primary,
+            Height::Small,
+            view.snapshot.active_account.is_none(),
+            cx,
+        ));
     Some(bar.into_any_element())
 }
 
