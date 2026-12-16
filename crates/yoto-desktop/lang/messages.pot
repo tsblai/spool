@@ -1611,10 +1611,6 @@ msgid "Tout sélectionner"
 msgstr ""
 
 #: src/ui/library.rs
-msgid "Libérer l’espace inutilisé"
-msgstr ""
-
-#: src/ui/library.rs
 #, rust-format
 msgid "« {title} »"
 msgstr ""

@@ -428,7 +428,6 @@ fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement 
     )
     .dropdown_menu(move |mut menu, _, _| {
         let select = owner.clone();
-        let clean = owner.clone();
         let export = owner.clone();
         let import = owner.clone();
         if has_media {
@@ -448,12 +447,6 @@ fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement 
                 .separator();
         }
         menu.item(
-            PopupMenuItem::new(tr!("Libérer l’espace inutilisé")).on_click(move |_, _, cx| {
-                let _ = clean.update(cx, |v, cx| v.send(Command::CollectGarbage, cx));
-            }),
-        )
-        .separator()
-        .item(
             PopupMenuItem::new(text::export_menu()).on_click(move |_, window, cx| {
                 let _ = export.update(cx, |v, cx| {
                     v.open_transfer(transfer::Direction::Export, window, cx)

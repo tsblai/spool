@@ -40,6 +40,6 @@ Pour récupérer un seul fichier, sélectionnez-le dans `Médiathèque` et chois
 
 ## Nettoyer les fichiers inutilisés
 
-Dans le menu `⋯` de `Médiathèque`, `Libérer l’espace inutilisé` supprime les fichiers qui ne sont plus utilisés par un média, une version, une playlist ou une tâche en cours. Les fichiers encore utilisés sont conservés.
+Spool supprime automatiquement les fichiers inutilisés de la médiathèque au démarrage et après la suppression de médias. Les fichiers encore utilisés sont conservés.
 
 Pour supprimer un média utilisé par une playlist, retirez d’abord ses pistes. Exportez la médiathèque avant de réorganiser une grande médiathèque.

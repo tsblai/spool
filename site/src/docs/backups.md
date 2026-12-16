@@ -40,6 +40,6 @@ To recover one file, select it in `Library` and choose `Export the original` und
 
 ## Clean up unused files
 
-In the `Library` `⋯` menu, `Free up unused space` removes files no longer referenced by media, versions, playlists, or active tasks. Files still in use are preserved.
+Spool automatically removes unused library files at startup and after you delete media. It keeps files still in use.
 
 To remove media used by a playlist, remove its tracks first. Export the library before reorganizing a large one.
