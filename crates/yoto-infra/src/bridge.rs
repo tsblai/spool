@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 pub enum Request {
     Execute(Command),
     Snapshot,
+    ImportStatus(PathBuf),
     Health,
     InterfaceChunk {
         since: Vec<u64>,
@@ -160,6 +161,12 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin>(
                 .await
                 .map_err(storage)?
                 .and_then(|s| serde_json::to_value(s).map_err(storage))
+        }
+        Request::ImportStatus(path) => {
+            tokio::task::spawn_blocking(move || service.db.import_status(&path))
+                .await
+                .map_err(storage)?
+                .and_then(|status| serde_json::to_value(status).map_err(storage))
         }
         Request::Snapshot => tokio::task::spawn_blocking(move || service.snapshot())
             .await

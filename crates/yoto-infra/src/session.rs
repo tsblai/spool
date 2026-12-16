@@ -88,9 +88,13 @@ impl Session {
                 .await
                 .map_err(crate::storage)?;
         }
-        let snapshot = self.snapshot().await?;
-        let found=snapshot.media.into_iter().find(|m|matches!(&m.provenance,Provenance::LocalFile{name} if Some(std::ffi::OsStr::new(name))==path.file_name()));
-        Ok((found, snapshot.jobs))
+        let value = bridge::call(
+            &self.profile,
+            self.isolated,
+            Request::ImportStatus(path.to_owned()),
+        )
+        .await?;
+        serde_json::from_value(value).map_err(crate::storage)
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot> {

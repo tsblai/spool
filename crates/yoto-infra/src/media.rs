@@ -94,6 +94,7 @@ impl LoudnessMeasure {
 pub struct Tools {
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
+    version: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, std::time::SystemTime, String)>>>,
 }
 impl Tools {
     pub fn bundled() -> Result<Self> {
@@ -125,11 +126,21 @@ impl Tools {
     pub fn at(root: PathBuf) -> Self {
         let suffix = if cfg!(windows) { ".exe" } else { "" };
         Self {
+            version: Default::default(),
             ffmpeg: root.join(format!("ffmpeg{suffix}")),
             ffprobe: root.join(format!("ffprobe{suffix}")),
         }
     }
     pub fn validate(&self) -> Result<String> {
+        let modified = std::fs::metadata(&self.ffmpeg)
+            .and_then(|m| m.modified())
+            .ok();
+        if let Some((path, time, version)) = self.version.lock().map_err(storage)?.as_ref()
+            && *path == self.ffmpeg
+            && Some(*time) == modified
+        {
+            return Ok(version.clone());
+        }
         let mut cmd = command(&self.ffmpeg);
         cmd.arg("-version");
         let o = crate::process::output(cmd, 64_000, std::time::Duration::from_secs(10))
@@ -137,11 +148,16 @@ impl Tools {
         if !o.status.success() {
             return Err(Failure::Tool("FFmpeg failed to start".into()));
         }
-        Ok(String::from_utf8_lossy(&o.stdout)
+        let version = String::from_utf8_lossy(&o.stdout)
             .lines()
             .next()
             .unwrap_or("FFmpeg")
-            .into())
+            .to_owned();
+        if let Some(time) = modified {
+            *self.version.lock().map_err(storage)? =
+                Some((self.ffmpeg.clone(), time, version.clone()));
+        }
+        Ok(version)
     }
     /// Copy just the tagged still image, never a frame from a video track.
     pub(crate) fn extract_cover(&self, input: &Path, index: u32, output: &Path) -> Result<()> {
@@ -607,48 +623,7 @@ impl Tools {
             .ok_or_else(|| Failure::Media(messages::NO_DECODED_AUDIO_STREAM.into()))?;
         let total = (duration.seconds() * 8000.0).ceil() as usize;
         let bucket = total.div_ceil(Rules::WAVEFORM_BUCKETS).max(1);
-        let mut peaks = vec![];
-        let mut lo = 1.0f32;
-        let mut hi = -1.0f32;
-        let mut n = 0;
-        let mut bytes = [0u8; 4];
-        loop {
-            match stdout.read_exact(&mut bytes) {
-                Ok(()) => {
-                    let v = f32::from_le_bytes(bytes);
-                    if !v.is_finite() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(Failure::Media("Invalid audio sample".into()));
-                    }
-                    lo = lo.min(v);
-                    hi = hi.max(v);
-                    n += 1;
-                    if n == bucket {
-                        peaks.push((lo, hi));
-                        lo = 1.0;
-                        hi = -1.0;
-                        n = 0;
-                        if peaks.len() > Rules::WAVEFORM_BUCKETS + 2 {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Err(Failure::Media(
-                                "Audio duration disagrees with probe".into(),
-                            ));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(media_error(e));
-                }
-            }
-        }
-        if n > 0 {
-            peaks.push((lo, hi));
-        }
+        let peaks = read_peaks(&mut stdout, bucket)?;
         if !child.wait().map_err(media_error)?.success() {
             return Err(Failure::Media(messages::WAVEFORM_FAILED.into()));
         }
@@ -668,6 +643,68 @@ impl Tools {
         Ok(Waveform { levels })
     }
 }
+
+// A decoder pipe can split a four-byte sample across reads. Carry the partial
+// sample forward, and preserve the same min/max buckets as the editor.
+fn read_peaks(mut input: impl Read, bucket: usize) -> Result<Vec<(f32, f32)>> {
+    let mut bytes = vec![0u8; 64 * 1024];
+    let (mut carry, mut count) = (0, 0);
+    let (mut lo, mut hi) = (1.0f32, -1.0f32);
+    let mut peaks = Vec::with_capacity(Rules::WAVEFORM_BUCKETS);
+    loop {
+        let size = match input.read(&mut bytes[carry..]) {
+            Ok(0) if carry == 0 => break,
+            Ok(0) => return Err(Failure::Media(messages::WAVEFORM_FAILED.into())),
+            Ok(n) => carry + n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(media_error(e)),
+        };
+        let (samples, tail) = bytes[..size].as_chunks::<4>();
+        for &sample in samples {
+            let v = f32::from_le_bytes(sample);
+            if !v.is_finite() {
+                return Err(Failure::Media("Invalid audio sample".into()));
+            }
+            lo = lo.min(v);
+            hi = hi.max(v);
+            count += 1;
+            if count == bucket {
+                peaks.push((lo, hi));
+                if peaks.len() > Rules::WAVEFORM_BUCKETS + 2 {
+                    return Err(Failure::Media("Audio duration disagrees with probe".into()));
+                }
+                (lo, hi, count) = (1., -1., 0);
+            }
+        }
+        carry = tail.len();
+        bytes.copy_within(size - carry..size, 0);
+    }
+    if count > 0 {
+        peaks.push((lo, hi))
+    }
+    Ok(peaks)
+}
+
+#[test]
+fn waveform_blocks_preserve_split_samples_and_partial_buckets() {
+    struct Fragmented<'a>(&'a [u8]);
+    impl Read for Fragmented<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(&mut out[..7])
+        }
+    }
+    let data: Vec<_> = [-0.5f32, 0.25, 0.75, -1., 0.5]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    assert_eq!(
+        read_peaks(Fragmented(&data), 2).unwrap(),
+        vec![(-0.5, 0.25), (-1., 0.75), (0.5, 0.5)]
+    );
+    assert!(read_peaks(&data[..19], 2).is_err());
+    assert!(read_peaks(&f32::NAN.to_le_bytes()[..], 2).is_err());
+}
+
 /// Rounding allowed between the decoded PCM and the selected range: under one 44.1 kHz
 /// block of output, anywhere in the file.
 const PREVIEW_ROUNDING_SECONDS: f64 = 0.002;

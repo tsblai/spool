@@ -56,6 +56,7 @@ impl ControlledChild {
     fn finish(&mut self) {
         self.finished.store(true, Ordering::SeqCst);
         if let Some(w) = self.watcher.take() {
+            w.thread().unpark();
             let _ = w.join();
         }
     }
@@ -89,7 +90,7 @@ pub fn spawn(mut command: Command, timeout: Duration) -> Result<ControlledChild>
                 kill_group(pid);
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::park_timeout(Duration::from_millis(50));
         }
     });
     Ok(ControlledChild {

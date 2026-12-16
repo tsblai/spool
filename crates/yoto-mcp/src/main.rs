@@ -25,8 +25,10 @@ impl Server {
                 .revision()
                 .await
                 .map(|revision| serde_json::json!({"revision":revision})),
-            Request::SnapshotChunk { .. } | Request::InterfaceChunk { .. } => {
-                Err(Failure::Validation("Internal IPC chunk request".into()))
+            Request::ImportStatus(_)
+            | Request::SnapshotChunk { .. }
+            | Request::InterfaceChunk { .. } => {
+                Err(Failure::Validation("Internal IPC request".into()))
             }
             Request::Snapshot => self.session.snapshot().await.and_then(|s| {
                 serde_json::to_value(s)

@@ -293,39 +293,58 @@ impl Feed {
     }
 }
 
-// Resolve and check each hop, including redirects from podcast tracking services.
+// Filter at connection setup, so the pool reuses checked HTTPS connections
+// and every fresh connection (including a redirect) resolves to public IPs.
+struct PublicDns;
+impl reqwest::dns::Resolve for PublicDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses: Vec<_> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|a| match a.ip().to_canonical() {
+                    std::net::IpAddr::V4(ip) => {
+                        !(ip.is_private()
+                            || ip.is_loopback()
+                            || ip.is_link_local()
+                            || ip.is_unspecified()
+                            || ip.is_multicast()
+                            || ip.octets()[0] == 0
+                            || ip.octets()[0] >= 240
+                            || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+                    }
+                    std::net::IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+                })
+                .collect();
+            if addresses.is_empty() {
+                return Err(std::io::Error::other("A public podcast host is required").into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 async fn get(mut url: Url) -> Result<reqwest::Response> {
+    static CLIENT: tokio::sync::OnceCell<reqwest::Client> = tokio::sync::OnceCell::const_new();
+    let client = CLIENT
+        .get_or_try_init(|| async {
+            reqwest::Client::builder()
+                .no_proxy()
+                .dns_resolver(PublicDns)
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Spool/1.0 podcast importer")
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(45))
+                .pool_max_idle_per_host(3)
+                .build()
+        })
+        .await?;
     for _ in 0..12 {
         ensure!(
             url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
             "Use an HTTPS podcast URL"
         );
-        let host = url.domain().context("Use a public DNS name")?;
-        let addresses: Vec<_> = tokio::net::lookup_host((host, url.port().unwrap_or(443)))
-            .await?
-            .filter(|a| match a.ip().to_canonical() {
-                std::net::IpAddr::V4(ip) => {
-                    !(ip.is_private()
-                        || ip.is_loopback()
-                        || ip.is_link_local()
-                        || ip.is_unspecified()
-                        || ip.is_multicast()
-                        || ip.octets()[0] == 0
-                        || ip.octets()[0] >= 240
-                        || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
-                }
-                std::net::IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
-            })
-            .collect();
-        ensure!(!addresses.is_empty(), "A public podcast host is required");
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .resolve_to_addrs(host, &addresses)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Spool/1.0 podcast importer")
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(45))
-            .build()?;
+        // Literal IPs bypass the connector's DNS resolver.
+        url.domain().context("Use a public DNS name")?;
         let response = client
             .get(url.clone())
             .send()
@@ -428,12 +447,7 @@ async fn import_file(service: &Session, path: &std::path::Path) -> Result<MediaI
                 .await?;
             submitted = true;
         }
-        tokio::time::sleep(Duration::from_millis(if service.is_owner() {
-            50
-        } else {
-            500
-        }))
-        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 fn batches(items: &[MediaItem]) -> Result<Vec<Vec<&MediaItem>>> {
@@ -1398,5 +1412,23 @@ mod tests {
         assert_eq!(batches(&vec![items[0].clone(); 2])?.len(), 2);
         service.shutdown();
         Ok(())
+    }
+}
+
+#[tokio::test]
+async fn download_pool_rejects_local_addresses() {
+    use reqwest::dns::Resolve;
+    assert!(
+        PublicDns
+            .resolve("localhost".parse().unwrap())
+            .await
+            .is_err()
+    );
+    for raw in [
+        "https://127.0.0.1/audio",
+        "https://[::1]/audio",
+        "http://example.org/audio",
+    ] {
+        assert!(get(Url::parse(raw).unwrap()).await.is_err());
     }
 }

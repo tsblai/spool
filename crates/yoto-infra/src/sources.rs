@@ -23,8 +23,23 @@ pub(crate) fn import_with_cover(
         .and_then(|s| s.to_str())
         .filter(|s| s.len() < 12 && s.chars().all(|c| c.is_ascii_alphanumeric()))
         .unwrap_or("audio");
-    let original = store.put(path, extension)?;
-    let waveform = tools.waveform(path, info.duration)?;
+    // Keep FFmpeg on this thread so the operation's cancellation guard stays active.
+    let (original, waveform) = std::thread::scope(|scope| -> Result<_> {
+        let copy = std::thread::Builder::new()
+            .spawn_scoped(scope, || store.put(path, extension))
+            .map_err(storage)?;
+        let waveform = tools.waveform(path, info.duration);
+        let original = copy
+            .join()
+            .map_err(|_| storage("Audio copy worker stopped"))??;
+        match waveform {
+            Ok(waveform) => Ok((original, waveform)),
+            Err(e) => {
+                store.delete(original.id)?;
+                Err(e)
+            }
+        }
+    })?;
     let lease = store.lease("json")?;
     std::fs::write(
         lease.path(),
