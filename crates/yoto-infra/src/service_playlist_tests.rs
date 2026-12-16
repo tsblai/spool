@@ -307,8 +307,19 @@ async fn synced_myo_opens_edits_adds_trimmed_audio_and_updates_the_same_cloud_ca
         service.snapshot().unwrap().remote[0].title,
         "Chansons du soir"
     );
+    let cached = service.recipe(recipe).unwrap().result.unwrap();
+    assert_eq!(service.store.release_uploaded(&service.db).unwrap(), 1);
+    assert!(service.store.missing(cached).unwrap());
     drop(service);
     let (reopened, _) = fixture(profile, server.uri());
+    let saved = reopened.recipe(recipe).unwrap();
+    assert!(saved.result.is_none() && saved.is_prepared());
+    let restored = reopened
+        .encode_recipe(recipe, Arc::new(false.into()), None)
+        .await
+        .unwrap();
+    assert!(!reopened.store.missing(restored).unwrap());
+    assert!(reopened.recipe(recipe).unwrap().published_digest.is_none());
     assert_eq!(reopened.playlist(playlist).unwrap().revision, revision);
     assert_eq!(
         reopened.snapshot().unwrap().bindings[0].card.as_str(),

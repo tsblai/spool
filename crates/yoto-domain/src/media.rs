@@ -373,6 +373,9 @@ pub struct MediaRecipe {
     pub original: AssetId,
     pub trim: TrimRange,
     pub normalization: Normalization,
+    /// Exact uploaded bytes when the temporary encode has been released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_digest: Option<LocalSha256>,
     pub result: Option<AssetId>,
     pub info: Option<AudioInfo>,
     pub tool_version: String,
@@ -565,4 +568,10 @@ impl PodcastFeed {
 /// Store the display author separately from the source artist used for grouping.
 pub fn book_author_key(key: &str) -> String {
     format!("author:{key}")
+}
+
+impl MediaRecipe {
+    pub fn is_prepared(&self) -> bool {
+        self.result.is_some() || self.published_digest.is_some()
+    }
 }

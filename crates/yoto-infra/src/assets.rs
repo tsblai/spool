@@ -40,6 +40,48 @@ impl Lease {
     }
 }
 impl AssetStore {
+    pub(crate) fn release_uploaded(&self, db: &crate::db::Database) -> Result<usize> {
+        // Verify each original once, even for a recording split into many parts.
+        let mut verified = std::collections::BTreeSet::new();
+        let ids = db.detach_uploads(|id| {
+            if verified.contains(&id) {
+                return Ok(true);
+            }
+            let Some(original) = db.get::<Asset>(crate::db::Table::Asset, &id.to_string())? else {
+                return Ok(false);
+            };
+            if self.missing(id)? {
+                return Ok(false);
+            }
+            if self.encrypted {
+                self.materialize(&original)?;
+            } else {
+                let path = {
+                    let paths = self.paths.lock().map_err(storage)?;
+                    layout::resolve(&self.root.join("assets"), &paths, id)?
+                };
+                if crate::recovery::checksum(&path)? != original.sha256.as_str() {
+                    return Ok(false);
+                }
+            }
+            verified.insert(id);
+            Ok(true)
+        })?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let roots = db.asset_roots()?;
+        let mut count = 0;
+        for id in ids {
+            if !roots.contains(&id) {
+                db.remove(crate::db::Table::Asset, &id.to_string())?;
+                self.delete(id)?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn new(root: PathBuf, key: [u8; 32]) -> Result<Self> {
         for dir in [root.join("assets"), root.join("leases")] {
             if dir.is_symlink() {

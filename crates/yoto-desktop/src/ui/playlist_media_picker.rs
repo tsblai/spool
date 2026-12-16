@@ -74,12 +74,12 @@ fn choices(snapshot: &Snapshot) -> Vec<MediaChoice> {
                 .recipes
                 .iter()
                 .filter_map(|id| recipes.get(id).copied())
-                .filter(|recipe| recipe.id == original || recipe.result.is_some())
+                .filter(|recipe| recipe.id == original || recipe.is_prepared())
                 .collect();
             let default = usable
                 .iter()
                 .rev()
-                .find(|recipe| recipe.result.is_some())
+                .find(|recipe| recipe.is_prepared())
                 .map(|r| r.id)
                 .unwrap_or(original);
             let versions = usable
@@ -389,6 +389,7 @@ mod tests {
         let media_id = media.id;
         let original_asset = media.original;
         let recipe = |id, result| MediaRecipe {
+            published_digest: None,
             id,
             media: media_id,
             original: original_asset,

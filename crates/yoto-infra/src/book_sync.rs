@@ -515,6 +515,7 @@ mod tests {
             chapters: vec![],
         };
         let r = MediaRecipe {
+            published_digest: None,
             id: recipe,
             media,
             original: original.id,
@@ -756,7 +757,18 @@ mod tests {
         service.select_account(account.clone()).unwrap();
         let item = seed(&service, 90.);
         let mut recipe = service.recipe(item.1).unwrap();
-        let asset = service.asset(recipe.original).unwrap();
+        let asset = service
+            .store
+            .put(
+                &service.db.path.parent().unwrap().join("fixture.mp3"),
+                "mp3",
+            )
+            .unwrap();
+        assert_ne!(asset.id, recipe.original);
+        service
+            .db
+            .put(Table::Asset, &asset.id.to_string(), &asset)
+            .unwrap();
         recipe.result = Some(asset.id);
         let mapping = PublicationMapping {
             account: account.clone(),
@@ -853,7 +865,16 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
+            assert_eq!(service.store.release_uploaded(&service.db).unwrap(), 0);
             service.run_job(job.clone()).await;
+            assert_eq!(
+                service.store.release_uploaded(&service.db).unwrap(),
+                usize::from(index == 0)
+            );
+            let saved = service.recipe(item.1).unwrap();
+            assert!(saved.is_prepared() && saved.result.is_none());
+            assert!(service.store.missing(asset.id).unwrap());
+            assert!(!service.store.missing(saved.original).unwrap());
             let state = service.job(job.id).unwrap().state;
             assert!(matches!(state, JobState::Completed { .. }), "{state:?}");
             if index > 0 {

@@ -1050,6 +1050,7 @@ pub(crate) fn catalogue_fixture(
         .put(Table::Media, &media.id.to_string(), &media)
         .unwrap();
     let recipe = MediaRecipe {
+        published_digest: None,
         id: RecipeId::new(),
         media: media.id,
         original: asset,
@@ -1378,6 +1379,7 @@ fn migration_failure_keeps_v1_and_recoverable_encrypted_snapshot() {
         chapters: vec![],
     };
     let recipe = MediaRecipe {
+        published_digest: None,
         id: media.recipes[0],
         media: media.id,
         original: asset.id,
@@ -1757,6 +1759,7 @@ async fn long_media_is_added_as_reused_parts_and_removed_with_its_version() {
         .put(Table::Media, &media.id.to_string(), &media)
         .unwrap();
     let version = MediaRecipe {
+        published_digest: None,
         id: RecipeId::new(),
         media: media.id,
         original: asset.id,
@@ -1851,6 +1854,7 @@ async fn marked_chapters_become_one_chapter_of_tracks_cut_at_the_marks() {
             Table::Recipe,
             &original.id.to_string(),
             &MediaRecipe {
+                published_digest: None,
                 trim: whole,
                 ..original.clone()
             },

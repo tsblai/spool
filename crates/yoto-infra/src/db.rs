@@ -1092,7 +1092,7 @@ impl Database {
         let mut m: MediaItem = decode(&json)?;
         let count: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM recipe_assets WHERE media=?1 AND derived IS NULL",
+                "SELECT COUNT(*) FROM recipe_assets ra JOIN recipes r ON r.id=ra.recipe WHERE ra.media=?1 AND derived IS NULL AND json_extract(r.payload,'$.value.published_digest') IS NULL",
                 [&id],
                 |r| r.get(0),
             )

@@ -396,7 +396,7 @@ impl TrimPanel {
                 snapshot
                     .recipes
                     .iter()
-                    .find(|r| r.id == *id && r.result.is_some())
+                    .find(|r| r.id == *id && r.is_prepared())
             });
             let prepared = latest.map(|r| r.id);
             if prepared != self.prepared {
@@ -415,7 +415,7 @@ impl TrimPanel {
             if let Some(recipe) = snapshot
                 .recipes
                 .iter()
-                .find(|r| r.id == id && r.result.is_some())
+                .find(|r| r.id == id && r.is_prepared())
             {
                 draft.preparation = Preparation::Ready(id);
                 self.prepared = Some(id);

@@ -33,7 +33,9 @@ pub(super) fn extend_asset_roots(c: &Connection, roots: &mut BTreeSet<AssetId>) 
         .prepare(
             "SELECT json_extract(payload,'$.value.state.Completed.output.Encoded.asset')
         FROM jobs INDEXED BY jobs_encoded_asset
-        WHERE json_extract(payload,'$.value.state.Completed.output.Encoded.asset') IS NOT NULL",
+        WHERE json_extract(payload,'$.value.state.Completed.output.Encoded.asset') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM recipes r WHERE r.id=json_extract(jobs.payload,'$.value.request.Encode.recipe')
+          AND json_extract(r.payload,'$.value.published_digest') IS NOT NULL)",
         )
         .map_err(storage)?;
     let mut rows = encoded.query([]).map_err(storage)?;
@@ -290,6 +292,70 @@ impl Database {
             self.changed_tables(&[Table::Job]);
         }
         Ok(())
+    }
+}
+
+impl Database {
+    // Call under the asset mutation lock. Match the upload bytes, owner and exact
+    // track in the durable receipt. A mapping alone can precede a failed publish.
+    pub(crate) fn detach_uploads(
+        &self,
+        mut verified: impl FnMut(AssetId) -> Result<bool>,
+    ) -> Result<Vec<AssetId>> {
+        let candidates = {
+            let c = self.lock()?;
+            let mut q = c.prepare(
+                "SELECT DISTINCT r.payload,m.digest FROM recipe_assets ra
+                 JOIN recipes r ON r.id=ra.recipe JOIN assets a ON ra.derived=a.id
+                 JOIN mapping_refs m ON ra.recipe=m.recipe AND m.digest=json_extract(a.payload,'$.value.sha256')
+                 JOIN job_recipes jr ON jr.recipe=ra.recipe AND jr.account=m.account
+                 JOIN jobs j ON j.id=jr.job JOIN remote_cache rc ON rc.id=j.account||':commit:'||j.id
+                 WHERE j.state='Completed' AND ra.original<>ra.derived AND json_extract(a.payload,'$.value.extension')='mp3'
+                 AND json_type(rc.payload,'$.value.outcome.Confirmed')='object'
+                 AND EXISTS (SELECT 1 FROM json_each(rc.payload,'$.value.document.content.chapters') ch,
+                     json_each(ch.value,'$.tracks') t WHERE json_extract(t.value,'$.trackUrl')='yoto:#'||m.remote_media)
+                 AND NOT EXISTS (SELECT 1 FROM job_recipes p JOIN jobs busy ON busy.id=p.job
+                 WHERE p.recipe=ra.recipe AND (busy.state NOT IN ('Completed','Cancelled','Failed')
+                       OR (busy.state='Failed' AND busy.rowid>j.rowid)))").map_err(storage)?;
+            q.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage)?
+        };
+        let mut ready = Vec::new();
+        for (payload, digest) in candidates {
+            let r: MediaRecipe = decode(&payload)?;
+            if let Some(id) = r.result
+                && verified(r.original)?
+            {
+                ready.push((r.id, id, payload, digest));
+            }
+        }
+        let mut released = Vec::new();
+        if ready.is_empty() {
+            return Ok(released);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(storage)?;
+        for (recipe, id, old, digest) in ready {
+            let changed = tx
+                .execute(
+                    "UPDATE recipes SET payload=json_set(payload,
+                        '$.value.published_digest',?2,'$.value.result',NULL)
+                     WHERE id=?1 AND payload=?3",
+                    params![recipe.to_string(), digest, old],
+                )
+                .map_err(storage)?;
+            if changed == 1 {
+                released.push(id);
+            }
+        }
+        tx.commit().map_err(storage)?;
+        drop(conn);
+        self.changed_tables(&[Table::Recipe]);
+        Ok(released)
     }
 }
 

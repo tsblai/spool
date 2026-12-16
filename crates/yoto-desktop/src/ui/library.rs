@@ -38,7 +38,7 @@ fn has_finished_cut(snapshot: &Snapshot, media: &MediaItem) -> bool {
         snapshot
             .recipes
             .iter()
-            .any(|recipe| recipe.id == *id && recipe.result.is_some())
+            .any(|recipe| recipe.id == *id && recipe.is_prepared())
     })
 }
 /// The version a playlist receives by default: the latest finished cut, else the original.
@@ -51,7 +51,7 @@ pub(super) fn default_recipe(snapshot: &Snapshot, media: &MediaItem) -> Option<R
             snapshot
                 .recipes
                 .iter()
-                .any(|recipe| recipe.id == **id && recipe.result.is_some())
+                .any(|recipe| recipe.id == **id && recipe.is_prepared())
         })
         .or_else(|| media.recipes.first())
         .copied()
@@ -732,6 +732,7 @@ mod tests {
         let unfinished = RecipeId::new();
         media.recipes.extend([finished, unfinished]);
         let recipe = |id, result| MediaRecipe {
+            published_digest: None,
             id,
             media: media.id,
             original: media.original,

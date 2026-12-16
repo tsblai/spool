@@ -49,6 +49,7 @@ pub(crate) fn import_with_cover(
     let waveform = store.put(lease.path(), "json")?;
     let id = MediaId::new();
     let recipe = MediaRecipe {
+        published_digest: None,
         id: RecipeId::new(),
         media: id,
         original: original.id,

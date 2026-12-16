@@ -517,7 +517,10 @@ struct Outgoing {
     title: String,
     asset: Asset,
     key: String,
-    known: Option<PublicationMapping>,
+}
+enum PreparedUpload {
+    Known(PublicationMapping),
+    File(Outgoing),
 }
 /// A track after its upload stage.
 enum Sent {
@@ -1049,6 +1052,7 @@ impl Service {
             }
         }
         let _scanner = AbortScan(scanner);
+        let mut cleaned = None;
         let mut organized = None;
         let mut last_layout = std::time::Instant::now();
         // Changes to the queue invalidate the deadline, including writes from other sessions.
@@ -1060,6 +1064,27 @@ impl Service {
             // Coalesce changes during a batch instead of walking the entire library per file.
             let generation = service.db.table_generation(Table::Job);
             let drained = idle.is_some_and(|(version, _)| version == generation);
+            let bindings = service.db.table_generation(Table::Binding);
+            if drained && cleaned != Some(bindings) {
+                let owner = service.clone();
+                match tokio::task::spawn_blocking(move || -> Result<bool> {
+                    let _commit = owner.asset_mutation.lock().map_err(storage)?;
+                    if owner.store.has_active_owners() {
+                        return Ok(false);
+                    }
+                    owner.store.release_uploaded(&owner.db)?;
+                    Ok(true)
+                })
+                .await
+                {
+                    Ok(Ok(false)) => {}
+                    Ok(Ok(true)) => cleaned = Some(bindings),
+                    error => {
+                        eprintln!("Deferred upload cleanup: {error:?}");
+                        cleaned = Some(bindings);
+                    }
+                }
+            }
             if !service.store.encrypted
                 && organized != Some(generations)
                 && (last_layout.elapsed() >= std::time::Duration::from_secs(15)
@@ -2521,6 +2546,7 @@ impl Service {
                 let m = self.media(media)?;
                 TrimRange::new(trim.start(), trim.end(), m.info.duration)?;
                 let r = MediaRecipe {
+                    published_digest: None,
                     id: RecipeId::new(),
                     media,
                     original: m.original,
@@ -2570,14 +2596,17 @@ impl Service {
                         return Err(Failure::Storage("Prepared audio metadata missing".into()));
                     }
                 };
-                self.play_preview(recipe.media, &asset, duration, origin, trim)?;
+                let normalize = (recipe.published_digest.is_some()
+                    && recipe.normalization == Normalization::Loudness)
+                    .then_some(&recipe);
+                self.play_preview(recipe.media, &asset, duration, origin, trim, normalize)?;
                 Ok(Reply::Updated)
             }
             Command::PreviewTrim { media, trim } => {
                 let m = self.media(media)?;
                 TrimRange::new(trim.start(), trim.end(), m.info.duration)?;
                 let a = self.asset(m.original)?;
-                self.play_preview(media, &a, m.info.duration, MediaTime::ZERO, trim)?;
+                self.play_preview(media, &a, m.info.duration, MediaTime::ZERO, trim, None)?;
                 Ok(Reply::Updated)
             }
             Command::PreparePreview(media) => {
@@ -2936,6 +2965,7 @@ impl Service {
         duration: MediaTime,
         origin: MediaTime,
         trim: TrimRange,
+        normalize: Option<&MediaRecipe>,
     ) -> Result<()> {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
@@ -2949,7 +2979,28 @@ impl Service {
                 self.preview.send(PreviewCommand::Stop).map_err(storage)?;
             }
         }
-        let lease = self.prepared_preview(asset, duration, &cancel)?;
+        // Released cuts normally play directly from the source range. Loudness
+        // processing needs a temporary render, which lives only for this preview.
+        let (lease, origin, trim) = if let Some(recipe) = normalize {
+            let _guard = crate::process::OperationGuard::install(cancel.clone());
+            let input = self.store.materialize(asset)?;
+            let output = self.store.lease("mp3")?;
+            let info = self.tools.encode(input.path(), output.path(), recipe)?;
+            let whole = TrimRange::new(MediaTime::ZERO, info.duration, info.duration)?;
+            #[cfg(not(target_os = "linux"))]
+            let output = {
+                let wav = self.store.lease("wav")?;
+                self.tools.preview(output.path(), wav.path(), whole)?;
+                wav
+            };
+            (Arc::new(output), recipe.trim.start(), whole)
+        } else {
+            (
+                self.prepared_preview(asset, duration, &cancel)?,
+                origin,
+                trim,
+            )
+        };
         let (reply, receive) = std::sync::mpsc::channel();
         {
             // The generation check and enqueue share Stop/new-preview's lock. A stale
@@ -3598,6 +3649,7 @@ impl Service {
                 Some(r) => r.id,
                 None => {
                     let r = MediaRecipe {
+                        published_digest: None,
                         id: RecipeId::new(),
                         media: media.id,
                         original: version.original,
@@ -3716,19 +3768,27 @@ impl Service {
                 let service = service.clone();
                 let account = account.clone();
                 async move {
+                    if let Some(digest) = service.recipe(recipe)?.published_digest
+                        && let Some(mapping) = service
+                            .db
+                            .get(Table::Mapping, &format!("{account}:{recipe}:{digest}"))?
+                    {
+                        return Ok(PreparedUpload::Known(mapping));
+                    }
                     let asset = service
                         .encode_recipe_until(recipe, halt.flags(), None)
                         .await?;
                     let asset = service.asset(asset)?;
                     let key = format!("{account}:{recipe}:{}", asset.sha256);
-                    let known = service.db.get(Table::Mapping, &key)?;
-                    Ok(Outgoing {
+                    if let Some(mapping) = service.db.get(Table::Mapping, &key)? {
+                        return Ok(PreparedUpload::Known(mapping));
+                    }
+                    Ok(PreparedUpload::File(Outgoing {
                         recipe,
                         title,
                         asset,
                         key,
-                        known,
-                    })
+                    }))
                 }
             }
         };
@@ -3736,14 +3796,17 @@ impl Service {
             let service = self.clone();
             let account = account.clone();
             let tracker = tracker.clone();
-            move |track: Outgoing, _halt: Halt| {
+            move |track: PreparedUpload, _halt: Halt| {
                 let (service, account, tracker) =
                     (service.clone(), account.clone(), tracker.clone());
                 async move {
-                    if let Some(mapping) = track.known {
-                        tracker.set(track.recipe, SENT);
-                        return Ok(Sent::Known(mapping));
-                    }
+                    let track = match track {
+                        PreparedUpload::Known(mapping) => {
+                            tracker.set(mapping.recipe, SENT);
+                            return Ok(Sent::Known(mapping));
+                        }
+                        PreparedUpload::File(track) => track,
+                    };
                     let token = service
                         .auth
                         .access(&account, Scope::UserContentManage)
@@ -3975,6 +4038,7 @@ impl Service {
             {
                 return Err(Failure::Cancelled);
             }
+            r.published_digest = None;
             r.result = Some(asset.id);
             r.info = Some(info);
             service.db.finish_encode(&asset, &r, completion.as_ref())

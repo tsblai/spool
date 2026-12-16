@@ -253,6 +253,10 @@ pub fn refresh_metadata(root: &Path, tools: &crate::media::Tools) -> Result<usiz
             db.put(Table::Remote, &format!("rss:{key}"), feed)?;
         }
     }
+    eprintln!(
+        "Released {} confirmed uploads",
+        store.release_uploaded(&db)?
+    );
     store.organize(&db)?;
     db.verify()?;
     Ok(items.len())
