@@ -159,7 +159,7 @@ impl AppView {
                 let delay = if data.is_some() { 1 } else { 10 };
                 if weak
                     .update(cx, |view, cx| {
-                        if view.route != Route::Players
+                        if (view.route != Route::Players && !view.handoff_busy)
                             || view.snapshot.active_account.as_ref() != Some(&account)
                         {
                             return false;
@@ -492,6 +492,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
             tr!("Aucun lecteur trouvé. Actualisez, puis vérifiez que votre lecteur est allumé et connecté au Wi-Fi."),
         ));
     }
+    body = body.children(view.handoff_controls(cx));
     let selected = view.selected_device.as_ref().and_then(|id| {
         let panel = view.device_panels.get(&(account.clone(), id.clone()))?;
         let device = view.snapshot.devices.iter().find(|d| &d.id == id)?;

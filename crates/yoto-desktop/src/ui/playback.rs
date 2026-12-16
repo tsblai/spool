@@ -160,6 +160,19 @@ impl AppView {
             busy,
             cx,
         );
+        if self.snapshot.active_account.is_some() {
+            bar = bar.child(theme::round(
+                Button::new("handoff")
+                    .icon(IconName::Speaker)
+                    .tooltip("Hand off playback to Yoto")
+                    .accessibility_label("Hand off playback to Yoto")
+                    .on_click(cx.listener(|v, _, _, cx| v.navigate(Route::Players, cx))),
+                Look::Ghost,
+                30.,
+                busy,
+                cx,
+            ));
+        }
         bar = bar
             .child(step(
                 "previous-track",

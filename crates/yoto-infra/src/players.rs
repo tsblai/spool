@@ -33,6 +33,8 @@ pub struct Live {
     pub status: Value,
     pub playback: Value,
     pub updated: u64,
+    #[serde(default)]
+    pub event_sequence: u64,
 }
 impl Live {
     fn observe(&mut self, prefix: &str, topic: &str, value: &Value) {
@@ -64,6 +66,7 @@ impl Live {
             {
                 self.playback = data.clone();
                 self.updated = crate::now();
+                self.event_sequence = self.event_sequence.wrapping_add(1);
             }
         }
     }
@@ -282,7 +285,7 @@ async fn drive(
                 let broken=matches!(result,Ok(Err(Failure::Ambiguous)));
                 let _=reply.send(result.unwrap_or(Ok(CommandResult::Sent)));
                 if broken{return Err(Failure::Ambiguous)}
-                if matches!(command,PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect){
+                if matches!(command,PlayerCommand::BluetoothOff|PlayerCommand::BluetoothDisconnect|PlayerCommand::Start{..}){
                     probe=None;
                 }
             }

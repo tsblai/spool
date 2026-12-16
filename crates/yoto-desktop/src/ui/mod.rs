@@ -4,6 +4,7 @@ mod chapters;
 mod device;
 mod editor;
 mod group;
+mod handoff;
 mod imports;
 mod library;
 mod library_cards;
@@ -87,6 +88,8 @@ pub struct AppView {
     pub search: Entity<InputState>,
     pub new_title: Entity<InputState>,
     pub status: String,
+    handoff_busy: bool,
+    handoff_note: String,
     live_monitor: Option<Task<()>>,
     player_live: BTreeMap<DeviceId, yoto_infra::players::Live>,
     live_failed: bool,
@@ -122,7 +125,7 @@ impl AppView {
         }
         self.book_title_click = None;
         self.route = route;
-        if self.route != Route::Players {
+        if self.route != Route::Players && !self.handoff_busy {
             self.live_monitor = None;
             self.player_live.clear();
         }
@@ -272,6 +275,8 @@ impl AppView {
             new_title,
             status: tr!("Votre collection personnelle, même hors ligne.").into(),
             loading_players: None,
+            handoff_busy: false,
+            handoff_note: String::new(),
             live_monitor: None,
             player_live: BTreeMap::new(),
             live_failed: false,
@@ -306,6 +311,7 @@ impl AppView {
         } = prepared;
         let account_changed = self.snapshot.active_account != snapshot.active_account;
         if account_changed {
+            self.handoff_note.clear();
             self.selected_device = None;
             self.selected_group = None;
             self.selected_playlist = None;
