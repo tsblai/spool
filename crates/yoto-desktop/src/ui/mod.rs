@@ -8,6 +8,7 @@ mod imports;
 mod library;
 mod library_cards;
 mod pixelart;
+mod playback;
 mod players;
 mod reconciliation;
 mod servers;
@@ -53,6 +54,7 @@ pub struct AppView {
     podcast_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub route: Route,
     pub selected_media: Option<MediaId>,
+    local_player: Option<playback::NowPlaying>,
     pub selected_media_set: std::collections::BTreeSet<MediaId>,
     pub sort: CatalogueSort,
     search_generation: u64,
@@ -221,6 +223,7 @@ impl AppView {
                 .new(|cx| InputState::new(window, cx).placeholder(tr!("Identifiant de la carte"))),
             route: Route::Library,
             selected_media: None,
+            local_player: None,
             selected_media_set: Default::default(),
             sort: CatalogueSort::Title,
             search_generation: 0,
@@ -286,8 +289,12 @@ impl AppView {
             .is_some_and(|id| !media_ids.contains(&id))
         {
             self.selected_media = None;
-            for panel in self.trims.values() {
-                panel.update(cx, |p, cx| p.set_active(false, cx));
+        }
+        if let Some(player) = &mut self.local_player {
+            player.queue.retain(|id| media_ids.contains(id));
+            if !media_ids.contains(&player.id) {
+                self.local_player = None;
+                self.send(Command::StopPreview, cx);
             }
         }
         self.selected_media_set.retain(|id| media_ids.contains(id));
@@ -895,14 +902,14 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected_media != Some(id) && !play {
-            self.send(Command::StopPreview, cx);
-        }
         self.selected_media = Some(id);
-        for (media, panel) in &self.trims {
-            let active = *media == id;
-            panel.update(cx, |p, cx| p.set_active(active, cx));
+        self.ensure_panel(id, window, cx);
+        if play && let Some(panel) = self.trims.get(&id).cloned() {
+            panel.update(cx, |p, cx| p.toggle_play(cx));
         }
+        self.send(Command::Waveform(id), cx);
+    }
+    fn ensure_panel(&mut self, id: MediaId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.trims.contains_key(&id)
             && let Some(media) = self.snapshot.media.iter().find(|m| m.id == id)
         {
@@ -920,10 +927,6 @@ impl AppView {
             panel.update(cx, |p, cx| p.apply_snapshot(&self.snapshot, cx));
             self.trims.insert(id, panel);
         }
-        if play && let Some(panel) = self.trims.get(&id).cloned() {
-            panel.update(cx, |p, cx| p.toggle_play(cx));
-        }
-        self.send(Command::Waveform(id), cx);
     }
     pub fn select_playlist(&mut self, id: PlaylistId, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_playlist != Some(id) {
@@ -1333,6 +1336,7 @@ impl Render for AppView {
                     .child(nav)
                     .child(div().flex_1().min_w_0().h_full().child(body)),
             )
+            .children(self.player_bar(cx))
             .child(
                 div()
                     .flex()

@@ -120,8 +120,9 @@ pub struct TrimPanel {
     pub(super) tasks: Vec<Task<()>>,
     pub(super) status: String,
     more_open: bool,
-    /// Only the open media follows the player; the others stay quiet.
-    active: bool,
+    /// Playback belongs to the track independently of library selection.
+    pub(super) following: bool,
+    held_seek: bool,
     selection: TrimRange,
     _subscriptions: Vec<Subscription>,
 }
@@ -254,7 +255,8 @@ impl TrimPanel {
             tasks: vec![],
             status: String::new(),
             more_open: false,
-            active: true,
+            following: false,
+            held_seek: false,
         };
         let service = view.service.clone();
         let rt = view.runtime.clone();
@@ -264,7 +266,9 @@ impl TrimPanel {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                let generation = match weak.read_with(cx, |v, _| v.active.then_some(v.generation)) {
+                let generation = match weak.read_with(cx, |v, _| {
+                    (v.following && v.preview_pending.is_none()).then_some(v.generation)
+                }) {
                     Ok(Some(generation)) => generation,
                     Ok(None) => continue,
                     Err(_) => break,
@@ -283,7 +287,8 @@ impl TrimPanel {
                             }
                             // The playhead held by the pointer, or moved while the next
                             // playback starts, stays where it was put.
-                            let held = v.wave_grab.is_some() || v.preview_pending.is_some();
+                            let held =
+                                v.wave_grab.is_some() || v.held_seek || v.preview_pending.is_some();
                             let range = v.playback_range();
                             let playhead = playhead_after(
                                 &status,
@@ -294,17 +299,12 @@ impl TrimPanel {
                             );
                             v.playing = playhead.playing;
                             v.paused = playhead.paused;
+                            v.following = v.playing || v.paused;
+                            if !v.following {
+                                v.held_seek = false;
+                            }
                             if let Some(seconds) = playhead.cursor {
-                                v.cursor_seconds = seconds;
-                                let value = ((seconds - range.start().seconds())
-                                    / range.duration().seconds())
-                                .clamp(0., 1.) as f32;
-                                let input = v.cursor.clone();
-                                if let Some(window) = cx.windows().first().copied() {
-                                    let _ = cx.update_window(window, move |_, window, cx| {
-                                        input.update(cx, |s, cx| s.set_value(value, window, cx))
-                                    });
-                                }
+                                v.set_playhead(seconds, cx);
                             }
                             cx.notify();
                         });
@@ -468,6 +468,13 @@ impl TrimPanel {
         let generation = self.generation;
         let preview = matches!(&command, Command::Preview(_) | Command::PreviewTrim { .. });
         if preview {
+            self.following = true;
+            self.held_seek = false;
+            let parent = self.parent.clone();
+            let id = self.media.id;
+            cx.defer(move |cx| {
+                let _ = parent.update(cx, |v, cx| v.follow_track(id, cx));
+            });
             self.preview_pending = Some(generation);
             cx.notify();
         }
@@ -488,6 +495,9 @@ impl TrimPanel {
                 }
                 if preview {
                     view.preview_pending = None;
+                    view.following = matches!(&r, Ok(Ok(_)));
+                    view.playing = view.following;
+                    view.paused = false;
                 }
                 if warmup {
                     // Decoding ahead of the first listen is a convenience: when it fails,
@@ -562,12 +572,36 @@ impl TrimPanel {
             });
         }));
     }
+    fn set_playhead(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        self.cursor_seconds = seconds;
+        let range = self.playback_range();
+        let value =
+            ((seconds - range.start().seconds()) / range.duration().seconds()).clamp(0., 1.) as f32;
+        let input = self.cursor.clone();
+        cx.defer(move |cx| {
+            if let Some(window) = cx.windows().first().copied() {
+                let _ = cx.update_window(window, move |_, window, cx| {
+                    input.update(cx, |s, cx| s.set_value(value, window, cx))
+                });
+            }
+        });
+    }
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.following {
+            return;
+        }
+        self.detach_playback(cx);
+        self.set_playhead(self.playback_range().start().seconds(), cx);
+        self.send(Command::StopPreview, cx);
+    }
+    pub(super) fn detach_playback(&mut self, cx: &mut Context<Self>) {
+        self.following = false;
+        self.held_seek = false;
         self.generation = self.generation.wrapping_add(1);
         self.playing = false;
         self.paused = false;
         self.preview_pending = None;
-        self.send(Command::StopPreview, cx);
+        cx.notify();
     }
     /// Hold the sound where it stands: « Écouter » resumes from the playhead, which can be
     /// moved meanwhile.
@@ -577,9 +611,8 @@ impl TrimPanel {
         self.paused = true;
         self.preview_pending = None;
         self.send(Command::PausePreview, cx);
+        cx.notify();
     }
-    /// Called when the open media changes: a panel that is not shown stops asking the
-    /// player for its position, and forgets a playback it no longer follows.
     /// Input placeholders, again in the interface language after it changed.
     pub fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.author
@@ -588,28 +621,17 @@ impl TrimPanel {
             s.set_placeholder(tr!("Étiquettes séparées par des virgules"), window, cx)
         });
     }
-    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.active != active {
-            self.active = active;
-            if !active {
-                self.playing = false;
-                self.paused = false;
-                self.preview_pending = None;
-            }
-            cx.notify();
-        }
-    }
     pub fn is_playing(&self) -> bool {
         self.playing
     }
-    /// Play the chosen version (or the original) from the cursor, or stop.
+    /// Play the chosen version (or the original) from the cursor, or pause.
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         if self.preview_pending.is_some() {
             return;
         }
-        let from_start = self.cursor_seconds <= self.playback_range().start().seconds() + 0.5;
+        let from_start = self.cursor_seconds <= self.playback_range().start().seconds();
         if self.playing {
-            self.stop(cx);
+            self.pause(cx);
         } else if let Some(recipe) = self.prepared
             && from_start
         {
@@ -665,15 +687,15 @@ impl TrimPanel {
     /// is running (or about to) continues from there; otherwise the next listen starts there.
     pub(super) fn seek(&mut self, seconds: f64, cx: &mut Context<Self>) {
         let range = self.playback_range();
-        self.cursor_seconds = seconds.clamp(range.start().seconds(), range.end().seconds());
+        let latest = (range.end().seconds() - 0.001).max(range.start().seconds());
+        self.set_playhead(seconds.clamp(range.start().seconds(), latest), cx);
         // Reports asked for before the move still describe the old position.
         self.generation = self.generation.wrapping_add(1);
         if self.playing || self.preview_pending.is_some() {
             self.play_from_cursor(cx);
         } else if self.paused {
-            // The pause no longer holds a place: the next listen starts at the playhead.
-            self.paused = false;
-            self.send(Command::StopPreview, cx);
+            // Keep the paused transport until resume, without overwriting the new cursor.
+            self.held_seek = true;
         }
         cx.notify();
     }
@@ -1737,7 +1759,7 @@ impl Render for TrimPanel {
                 .map(theme::note),
             )
             .child(tags)
-            .child(player)
+            .children((!self.following).then_some(player))
             .child(theme::pill(
                 Button::new("edit-audio")
                     .icon(IconName::Scissors)

@@ -55,7 +55,7 @@ impl Card {
     }
 }
 impl AppView {
-    fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if key.as_deref().is_some_and(|k| k.starts_with("album:")) {
             self.sort = CatalogueSort::DiscTrack;
         } else if key.as_deref().is_some_and(|k| k.starts_with("podcast:")) {
@@ -69,12 +69,7 @@ impl AppView {
         self.library_card = key;
         self.filter_library(cx);
         self.card_input = None;
-        if let Some(id) = self.selected_media.take() {
-            if let Some(panel) = self.trims.get(&id) {
-                panel.update(cx, |p, cx| p.set_active(false, cx));
-            }
-            self.send(Command::StopPreview, cx);
-        }
+        self.selected_media = None;
         cx.notify();
     }
     pub(super) fn visible_tracks(&self) -> Vec<usize> {

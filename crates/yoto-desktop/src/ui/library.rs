@@ -198,7 +198,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                                 }))
                                 .child(theme::round(
                                     Button::new(element_id("open-media", id.to_string()))
-                                        .icon(if open && view.preview_playing(id, cx) {
+                                        .icon(if view.preview_playing(id, cx) {
                                             IconName::Pause
                                         } else {
                                             IconName::Play

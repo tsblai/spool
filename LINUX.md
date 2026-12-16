@@ -283,3 +283,8 @@ The pending request is a user-only JSON file containing the source URL or file
 paths and import options. Treat it as private if the feed URL includes a token.
 It is removed on success or explicit cancellation. A failed request can be
 retried on restart or replaced by starting a new import.
+
+While a Library track is playing or paused, the bottom bar stays available
+across views. Click its title to return to the book. Use the slider or
+15-second skips to move within a track. Previous and Next follow the book’s
+visible track order when playback began. Stop clears the player.
