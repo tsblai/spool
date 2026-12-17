@@ -16,6 +16,7 @@ enum InputKind {
         video: Option<Source>,
         playlist: Option<Source>,
     },
+    LibriVox(String),
     Archive(String),
     Vault(Url),
     Invalid(&'static str),
@@ -61,6 +62,15 @@ fn detect(raw: &str) -> InputKind {
             }
             InputKind::Podcast(url.to_string())
         }
+        "librivox.org" | "www.librivox.org" => {
+            if url.port().is_some() || url.path() == "/" {
+                return InputKind::Invalid("Paste a LibriVox book or RSS link.");
+            }
+            let _ = url.set_scheme("https");
+            url.set_fragment(None);
+            url.set_query(None);
+            InputKind::LibriVox(url.to_string())
+        }
         "archive.org" | "www.archive.org" => {
             let _ = url.set_scheme("https");
             if url.path().starts_with("/services/collection-rss.php")
@@ -96,6 +106,7 @@ fn detect(raw: &str) -> InputKind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Provider {
+    LibriVox,
     Apple,
     YouTube,
     Archive,
@@ -104,7 +115,8 @@ enum Provider {
     Radio,
 }
 impl Provider {
-    const ALL: [(Self, &'static str); 6] = [
+    const ALL: [(Self, &'static str); 7] = [
+        (Self::LibriVox, "LibriVox"),
         (Self::Apple, "Apple Podcasts"),
         (Self::YouTube, "YouTube"),
         (Self::Archive, "Internet Archive"),
@@ -114,6 +126,7 @@ impl Provider {
     ];
     fn url(self, term: &str) -> Option<Url> {
         let (base, param) = match self {
+            Self::LibriVox => ("https://librivox.org/search?search_form=get_results", "q"),
             Self::Apple => ("https://podcasts.apple.com/us/search", "term"),
             Self::YouTube => ("https://www.youtube.com/results", "search_query"),
             Self::Archive => ("https://archive.org/search", "query"),
@@ -235,6 +248,34 @@ impl AppView {
                 controls = controls
                     .child(theme::heading("Podcast", 16.))
                     .child(self.podcast_panel(url, cx));
+            }
+            InputKind::LibriVox(url) => {
+                let available = crate::podcast::minuspod::configured();
+                let strip = available && self.strip_notices;
+                controls = controls
+                    .child(theme::heading("LibriVox", 16.))
+                    .child(
+                        gpui_kit::component::checkbox::Checkbox::new("strip-notices")
+                            .label("Remove LibriVox announcements")
+                            .checked(strip)
+                            .disabled(!available || busy)
+                            .on_click(cx.listener(|v, checked, _, cx| {
+                                v.strip_notices = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(action(
+                        "lv-import",
+                        "Import book",
+                        Source::LibriVox { url, strip },
+                        Look::Primary,
+                        cx,
+                    ));
+                if !available {
+                    controls = controls.child(theme::note(
+                        "Configure MinusPod in Settings to remove announcements.",
+                    ));
+                }
             }
             InputKind::Archive(url) => {
                 controls = controls
@@ -366,6 +407,10 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn podcast_links_and_folders_keep_their_source_identity() {
+        assert!(matches!(
+            detect("librivox.org/rss/47"),
+            InputKind::LibriVox(_)
+        ));
         let feed = "https://feeds.example.org/show?token=abc%2Fdef&x=1";
         assert_eq!(detect(feed), InputKind::Podcast(feed.into()));
         assert!(!is_query(feed));
@@ -410,6 +455,10 @@ mod tests {
                 continue;
             }
             let url = provider.url(term).unwrap();
+            if provider == Provider::LibriVox {
+                assert!(url.query_pairs().any(|(k, v)| k == "q" && v == term));
+                continue;
+            }
             assert_eq!(url.query_pairs().count(), 1);
             assert_eq!(url.query_pairs().next().unwrap().1, term);
             if matches!(provider, Provider::Movies | Provider::Shows) {

@@ -3,6 +3,7 @@ pub(crate) mod audiobooks;
 pub(crate) mod card;
 pub(crate) mod collections;
 mod downloads;
+mod librivox;
 pub(crate) mod minuspod;
 pub(crate) mod pending;
 mod yoto;

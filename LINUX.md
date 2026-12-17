@@ -224,10 +224,26 @@ HTTPS URL from an unrecognized host is treated as a possible podcast feed
 and checked when you choose an episode order.
 
 To find content, type a title and click **Search**. Choose Apple Podcasts,
-YouTube, Internet Archive, AudioVault movies or AudioVault TV shows to open
+YouTube, LibriVox, Internet Archive, AudioVault movies or AudioVault TV shows to open
 results in your browser. Paste the selected link back into Spool. Radio
 Browser opens the station search in **Radio** with your query filled in.
 AudioVault uses the saved download workflow below.
+
+## Import LibriVox books
+
+Paste a LibriVox book page or its RSS link into **Imports** and choose
+**Import book**. Spool saves chapters in catalogue order with book, author,
+reader and track tags and available cover art. Using the same link again
+skips chapters already in the library, even if the removal setting changes.
+
+**Remove LibriVox announcements** defaults on when MinusPod is configured.
+For English books, Spool sends up to the first 45 and last 30 seconds of
+each eligible chapter to the existing temporary MinusPod feed. This needs
+word timestamps from the original-segments API. Spool checks for standard
+English notices and pauses, then copies the remaining MP3 frames locally.
+Reader credits, ordinary chapter endings and uncertain matches are retained.
+Other languages and chapters under 25 seconds import unchanged. Uncheck the
+option to import without MinusPod or to keep all notices.
 
 ## Import YouTube audio
 

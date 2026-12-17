@@ -313,7 +313,8 @@ impl Tools {
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        let book = ext.eq_ignore_ascii_case("m4b");
+        let book =
+            ext.eq_ignore_ascii_case("m4b") || tag(&["genre"]).eq_ignore_ascii_case("audiobook");
         // Audio stream tags (notably Vorbis/Opus) and container tags share
         // the same lookup. Keep the RSS title authoritative for podcast enclosures.
         let enclosure = ext == "audio"

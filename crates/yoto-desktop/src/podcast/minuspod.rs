@@ -271,6 +271,19 @@ impl MinusPod {
             ensure!(status.success(), "Could not convert audio for MinusPod");
             &converted
         };
+        self.process(audio, Some(path), stop).await.map(|_| ())
+    }
+
+    pub(super) async fn transcript(&self, clip: &Path, stop: &AtomicBool) -> Result<Value> {
+        self.process(clip, None, stop).await
+    }
+
+    async fn process(
+        &self,
+        audio: &Path,
+        output: Option<&Path>,
+        stop: &AtomicBool,
+    ) -> Result<Value> {
         ensure!(!stop.load(Ordering::Relaxed), "Stopped");
         let file = multipart::Part::file(audio)
             .await?
@@ -293,7 +306,7 @@ impl MinusPod {
         let endpoint = format!("/episodes/{id}");
         let processed = tokio::time::timeout(
             Duration::from_secs(6 * 3600),
-            self.fetch_cut(&endpoint, uploaded["queued"] == true, path, stop),
+            self.fetch_result(&endpoint, uploaded["queued"] == true, output, stop),
         )
         .await
         .context("MinusPod timed out")
@@ -313,13 +326,13 @@ impl MinusPod {
         );
         processed
     }
-    async fn fetch_cut(
+    async fn fetch_result(
         &self,
         ep: &str,
         queued: bool,
-        path: &Path,
+        output: Option<&Path>,
         stop: &AtomicBool,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         if !queued {
             Self::send(
                 self.request(Method::POST, &format!("{ep}/reprocess"))
@@ -345,6 +358,14 @@ impl MinusPod {
                 _ => bail!("MinusPod could not process this episode. Check its processing log."),
             }
         }
+        let Some(path) = output else {
+            return Ok(
+                Self::send(self.request(Method::GET, &format!("{ep}/original-segments")))
+                    .await?
+                    .json()
+                    .await?,
+            );
+        };
         let response =
             Self::send(self.request(Method::GET, &format!("{ep}/processed.mp3"))).await?;
         ensure!(
@@ -369,7 +390,7 @@ impl MinusPod {
             "MinusPod returned empty audio"
         );
         tokio::fs::rename(cut, path).await?;
-        Ok(())
+        Ok(Value::Null)
     }
 }
 
