@@ -64,9 +64,25 @@ impl Drop for Downloads {
 async fn fetch(url: Url, stop: Arc<AtomicBool>, limit: u64) -> Result<TempDir> {
     ensure!(!stop.load(Ordering::Relaxed), "Stopped");
     let dir = tempfile::tempdir()?;
-    let file = tokio::fs::File::create(dir.path().join("source")).await?;
-    download(url, file, limit, &stop).await?;
-    Ok(dir)
+    // Keep the prefetch slot and truncate any partial response on retry.
+    let mut retries = 0;
+    loop {
+        ensure!(!stop.load(Ordering::Relaxed), "Stopped");
+        let file = tokio::fs::File::create(dir.path().join("source")).await?;
+        match download(url.clone(), file, limit, &stop).await {
+            Ok(_) => return Ok(dir),
+            Err(e)
+                if retries < 2
+                    && e.downcast_ref::<reqwest::Error>().is_some_and(|err| {
+                        err.is_timeout() || err.is_connect() || err.is_body() || err.is_decode()
+                    }) =>
+            {
+                tokio::time::sleep(Duration::from_secs(1 << retries)).await;
+                retries += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[tokio::test]

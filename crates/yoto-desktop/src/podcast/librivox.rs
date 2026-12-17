@@ -350,6 +350,14 @@ pub(super) async fn run(
         .as_array()
         .filter(|v| !v.is_empty())
         .context("No LibriVox chapters")?;
+    // Track zero is treated as missing by the library. Compute the offset
+    // before skipping existing files so resumed imports keep the same order.
+    let offset = u32::from(sections.iter().any(|s| {
+        s["section_number"]
+            .as_str()
+            .and_then(|n| n.parse::<u32>().ok())
+            == Some(0)
+    }));
     let mut pending = vec![];
     for s in sections {
         let number = s["section_number"]
@@ -371,7 +379,10 @@ pub(super) async fn run(
             "Unexpected LibriVox audio source"
         );
         let _ = link.set_scheme("https");
-        pending.push((number, s, link, name));
+        let track = number
+            .checked_add(offset)
+            .context("Invalid chapter number")?;
+        pending.push((track, s, link, name));
     }
     pending.sort_by_key(|p| p.0);
     if pending.is_empty() {
@@ -392,7 +403,11 @@ pub(super) async fn run(
     let mut trimmed = 0;
     for (index, (number, s, link, name)) in pending.into_iter().enumerate() {
         progress.send_replace(format!("{title} · Chapter {} of {count}", index + 1));
-        let dir = downloads.take(&link).await?;
+        let dir = downloads.take(&link).await.map_err(|err| {
+            anyhow::anyhow!(
+                "LibriVox track {number} download failed: {err}. Retry the book to continue."
+            )
+        })?;
         let ranges = if let Some(api) = &api
             && s["language"].as_str().is_none_or(|lang| lang == "English")
         {
@@ -553,5 +568,34 @@ mod tests {
                 Ok(())
             })
             .await
+    }
+
+    #[tokio::test]
+    #[ignore = "Downloads the complete LibriVox dramatic reading to a temporary library"]
+    async fn librivox_zero_based_live() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("library");
+        std::fs::create_dir_all(profile.join("assets"))?;
+        std::fs::write(profile.join("assets/.plaintext"), "1")?;
+        let service = Session::connect(profile, Tools::at("/usr/bin".into()), true).await?;
+        let (tx, _rx) = tokio::sync::watch::channel(String::new());
+        let url = "https://librivox.org/winnie-the-pooh-by-a-a-milne-5/";
+        run(
+            service.clone(),
+            url.into(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        )
+        .await?;
+        let mut library = service.snapshot().await?;
+        library.media.sort_by_key(|m| m.album_position().track);
+        assert_eq!(library.media.len(), 11);
+        assert!(library.media[0].title.starts_with("Dedication"));
+        for (i, m) in library.media.iter().enumerate() {
+            assert_eq!(m.album_position().track, Some(i as u32 + 1));
+            assert_eq!(m.author, "A. A. Milne");
+        }
+        Ok(())
     }
 }

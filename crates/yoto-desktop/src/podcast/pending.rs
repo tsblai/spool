@@ -37,7 +37,29 @@ impl Pending {
     }
     pub fn load(profile: &Path) -> Result<Option<Self>> {
         match std::fs::read(profile.join(FILE)) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Ok(bytes) => {
+                let pending: Self = serde_json::from_slice(&bytes)?;
+                // Older versions routed LibriVox book pages to the RSS importer.
+                // Keep real RSS feeds, rescans and explicitly saved book options intact.
+                if let Self::Podcast {
+                    source,
+                    rescan: None,
+                    ..
+                } = &pending
+                    && let Ok(url) = reqwest::Url::parse(source)
+                    && url.scheme() == "https"
+                    && url.port().is_none()
+                    && matches!(url.domain(), Some("librivox.org" | "www.librivox.org"))
+                    && url.path().trim_matches('/').contains('-')
+                    && !url.path().trim_matches('/').contains(['/', '.'])
+                {
+                    return Ok(Some(Self::Collection(Source::LibriVox {
+                        url: source.clone(),
+                        strip: super::minuspod::configured(),
+                    })));
+                }
+                Ok(Some(pending))
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -89,6 +111,32 @@ fn restart_and_stop_are_profile_scoped() -> Result<()> {
         assert_eq!(Pending::load(other.path())?, None);
         Pending::clear(profile)?;
         assert_eq!(Pending::load(profile)?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn recover_librivox_page_without_changing_feeds() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (path, book) in [
+        ("winnie-the-pooh-by-a-a-milne-5/", true),
+        ("rss/17503", false),
+        ("podcast-feed.xml", false),
+    ] {
+        let source = format!("https://librivox.org/{path}");
+        let request = Pending::Podcast {
+            source: source.clone(),
+            newest: false,
+            strip_ads: false,
+            rescan: None,
+        };
+        request.save(dir.path())?;
+        let loaded = Pending::load(dir.path())?.unwrap();
+        if book {
+            assert!(matches!(loaded,Pending::Collection(Source::LibriVox{url,..}) if url==source));
+        } else {
+            assert_eq!(loaded, request);
+        }
     }
     Ok(())
 }
