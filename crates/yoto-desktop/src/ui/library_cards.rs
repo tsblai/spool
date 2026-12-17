@@ -5,6 +5,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use theme::{Height, Look};
+const ACTION_HEIGHT: Height = Height::Small;
+pub(super) fn primary_action(button: Button, cx: &App) -> Button {
+    theme::pill(button, Look::Primary, ACTION_HEIGHT, false, cx).shadow(Vec::new())
+}
 fn label(en: &'static str, fr: &'static str) -> &'static str {
     if crate::i18n::language() == crate::i18n::Language::French {
         fr
@@ -317,25 +321,6 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .map(|r| &r.card)
     {
         let key = key.clone();
-        if key.starts_with("podcast:") || key.starts_with("archive:") {
-            let target = key.clone();
-            let running = view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
-            row = row.child(theme::pill(
-                Button::new("rescan-book")
-                    .label(if running { "Stop rescan" } else { "Rescan" })
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        if running {
-                            v.stop_import(cx);
-                        } else {
-                            v.rescan_book_source(target.clone(), window, cx);
-                        }
-                    })),
-                Look::Outline,
-                Height::Small,
-                !running && view.podcast_stop.is_some(),
-                cx,
-            ));
-        }
         let sync_key = key.clone();
         let sync_title = card.title.clone();
         let title_key = key.clone();
@@ -353,50 +338,66 @@ pub(super) fn nav(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     }))
                     .context_menu(edit_menu(Edit::Author(key.clone()), cx)),
             )
-            .children(compress_button(view, card, cx))
-            .child(theme::pill(
-                Button::new("sync-book")
-                    .label("Sync to Yoto")
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let Some(account) = v.snapshot.active_account.clone() else {
-                            v.warn(
-                                "Connect your Yoto account first, then return to this book.".into(),
-                                cx,
-                            );
-                            v.navigate(Route::Account, cx);
-                            return;
-                        };
-                        // Sync the entire book independently of search or temporary view sorting.
-                        let mut media = vec![];
-                        let mut items: Vec<_> = v
-                            .search_index
-                            .iter()
-                            .filter(|r| r.card.key == sync_key)
-                            .map(|r| &v.snapshot.media[r.index])
-                            .collect();
-                        library::order_book(&v.snapshot, &mut items);
-                        for item in items {
-                            let Some(recipe) = library::default_recipe(&v.snapshot, item) else {
-                                v.warn("Wait for all files to finish importing.".into(), cx);
-                                return;
-                            };
-                            media.push((item.id, recipe));
+            .children(compress_button(view, card, cx));
+        if key.starts_with("podcast:") || key.starts_with("archive:") {
+            let target = key.clone();
+            let running = view.rescan_book.as_ref() == Some(&key) && view.podcast_stop.is_some();
+            row = row.child(theme::pill(
+                Button::new("rescan-book")
+                    .label(if running { "Stop rescan" } else { "Rescan" })
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        if running {
+                            v.stop_import(cx);
+                        } else {
+                            v.rescan_book_source(target.clone(), window, cx);
                         }
-                        v.send(
-                            Command::SyncBook {
-                                account,
-                                key: sync_key.clone(),
-                                title: sync_title.clone(),
-                                media,
-                            },
-                            cx,
-                        );
                     })),
-                Look::Primary,
-                Height::Small,
-                false,
+                Look::Outline,
+                ACTION_HEIGHT,
+                !running && view.podcast_stop.is_some(),
                 cx,
             ));
+        }
+        row = row.child(primary_action(
+            Button::new("sync-book")
+                .label("Sync to Yoto")
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let Some(account) = v.snapshot.active_account.clone() else {
+                        v.warn(
+                            "Connect your Yoto account first, then return to this book.".into(),
+                            cx,
+                        );
+                        v.navigate(Route::Account, cx);
+                        return;
+                    };
+                    // Sync the entire book independently of search or temporary view sorting.
+                    let mut media = vec![];
+                    let mut items: Vec<_> = v
+                        .search_index
+                        .iter()
+                        .filter(|r| r.card.key == sync_key)
+                        .map(|r| &v.snapshot.media[r.index])
+                        .collect();
+                    library::order_book(&v.snapshot, &mut items);
+                    for item in items {
+                        let Some(recipe) = library::default_recipe(&v.snapshot, item) else {
+                            v.warn("Wait for all files to finish importing.".into(), cx);
+                            return;
+                        };
+                        media.push((item.id, recipe));
+                    }
+                    v.send(
+                        Command::SyncBook {
+                            account,
+                            key: sync_key.clone(),
+                            title: sync_title.clone(),
+                            media,
+                        },
+                        cx,
+                    );
+                })),
+            cx,
+        ));
     }
     row.into_any_element()
 }

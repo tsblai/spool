@@ -252,16 +252,10 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                             tr!("Ajoutez un fichier audio. Vous pourrez ensuite écouter, découper, puis ajouter l’audio à une playlist."),
                         ),
                     )
-                    .child(theme::pill(
-                        Button::new("first-file")
+                    .child(library_cards::primary_action(Button::new("first-file")
                             .icon(IconName::Plus)
                             .label(tr!("Ajouter un fichier audio"))
-                            .on_click(cx.listener(|v, _, _, cx| v.add_files(cx))),
-                        Look::Primary,
-                        Height::Large,
-                        false,
-                        cx,
-                    )),
+                            .on_click(cx.listener(|v, _, _, cx| v.add_files(cx))), cx)),
             )
             .into_any_element();
     } else if !empty && view.library_card.is_none() {
@@ -292,14 +286,11 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
     let header = theme::header_row(
         theme::heading(tr!("Médiathèque"), 32.).truncate(),
         vec![
-            theme::pill(
+            library_cards::primary_action(
                 Button::new("add-file")
                     .icon(IconName::Plus)
                     .label(tr!("Ajouter un fichier audio"))
                     .on_click(cx.listener(|v, _, _, cx| v.add_files(cx))),
-                Look::Primary,
-                Height::Large,
-                false,
                 cx,
             )
             .into_any_element(),
