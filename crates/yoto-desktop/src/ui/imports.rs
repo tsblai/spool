@@ -79,10 +79,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
         .flex()
         .flex_col()
         .gap(px(18.))
-        .child(theme::screen_header(
-            tr!("Importer de l’audio"),
-            "Files, podcasts, YouTube, Internet Archive and AudioVault",
-        ))
+        .child(theme::heading(tr!("Importer de l’audio"), 32.).truncate())
         .child(drop_zone)
         .child(theme::meta(
             "TXT and EPUB files are sent to the audiobook server configured in Settings.",
