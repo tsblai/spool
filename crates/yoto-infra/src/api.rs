@@ -110,6 +110,31 @@ pub fn upload_timeout(bytes: u64) -> Duration {
     Duration::from_secs(bytes / UPLOAD_SLOWEST_BYTES_PER_SECOND)
         .clamp(UPLOAD_TIMEOUT_MIN, UPLOAD_TIMEOUT_MAX)
 }
+// Stay below the size of previously accepted 4 MB covers. Only resize the
+// outgoing copy. Yoto makes its own 638 × 1011 crop from this image.
+fn cover_upload_bytes(path: &Path) -> Result<Vec<u8>> {
+    const BUDGET: usize = 4 * 1024 * 1024;
+    if std::fs::metadata(path).map_err(storage)?.len() <= BUDGET as u64 {
+        return std::fs::read(path).map_err(storage);
+    }
+    let image = crate::media::read_stored_cover(path)?;
+    let mut edge = 1600.min(image.width().max(image.height()));
+    loop {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image
+            .thumbnail(edge, edge)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(crate::media_error)?;
+        if png.get_ref().len() <= BUDGET {
+            return Ok(png.into_inner());
+        }
+        if edge <= 512 {
+            return Err(Failure::Validation(messages::IMAGE_TOO_LARGE.into()));
+        }
+        edge = edge * 4 / 5;
+    }
+}
+
 impl YotoGateway {
     pub fn new() -> Result<Self> {
         Ok(Self {
@@ -431,39 +456,92 @@ impl YotoGateway {
         }
         Ok(icons)
     }
+    // Only consume the upload reference. The other display/owner fields can
+    // be objects even when the generated API models declare them as strings.
+    async fn artwork(
+        &self,
+        token: &str,
+        endpoint: &str,
+        query: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<Value> {
+        let mut response = self
+            .http
+            .post(format!("{}/media/{endpoint}/user/me/upload", self.host))
+            .bearer_auth(token)
+            .query(query)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| Failure::Connection)?;
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Connection)? {
+            if bytes.len() + chunk.len() > 1_048_576 {
+                return Err(Failure::Compatibility(format!(
+                    "{endpoint} upload response too large"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !status.is_success() {
+            return Err(classify(apis::Error::<()>::ResponseError(
+                apis::ResponseContent {
+                    status,
+                    content: String::from_utf8_lossy(&bytes).into_owned(),
+                    entity: None,
+                    retry_after,
+                },
+            )));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| Failure::Compatibility(format!("{endpoint} upload response: {e}")))
+    }
     pub async fn upload_icon(&self, token: &str, path: &Path) -> Result<YotoMediaId> {
-        let r = icons_api::upload_custom_icon(
-            &self.configuration(token),
-            path.to_owned(),
-            Some("false"),
-            Some("icon.png"),
-        )
-        .await
-        .map_err(classify)?;
-        let icon = r
-            .display_icon
-            .ok_or_else(|| Failure::Compatibility("Icon reply missing".into()))?;
+        let reply = self
+            .artwork(
+                token,
+                "displayIcons",
+                &[("autoConvert", "false"), ("filename", "icon.png")],
+                tokio::fs::read(path).await.map_err(storage)?,
+            )
+            .await?;
+        let id = &reply["displayIcon"]["mediaId"];
         YotoMediaId::new(
-            icon.media_id
-                .ok_or_else(|| Failure::Compatibility("Icon mediaId missing".into()))?,
+            id.as_str()
+                .or_else(|| id["id"].as_str())
+                .ok_or_else(|| Failure::Compatibility("Icon upload missing mediaId".into()))?,
         )
     }
-    /// Send a playlist cover. Yoto converts it itself to the standard card cover (638×1011,
-    /// cropped around the centre), so a phone photo or a square image displays correctly.
     pub async fn upload_cover(&self, token: &str, path: &Path) -> Result<String> {
-        let r = media_api::upload_cover_image(
-            &self.configuration(token),
-            path.to_owned(),
-            None,
-            Some("true"),
-            Some("default"),
-            Some("cover.png"),
-        )
-        .await
-        .map_err(classify)?;
-        r.cover_image
-            .and_then(|c| c.media_url)
-            .ok_or_else(|| Failure::Compatibility("Cover mediaUrl missing".into()))
+        let path = path.to_owned();
+        let body = tokio::task::spawn_blocking(move || cover_upload_bytes(&path))
+            .await
+            .map_err(storage)??;
+        let reply = self
+            .artwork(
+                token,
+                "coverImage",
+                &[
+                    ("autoconvert", "true"),
+                    ("coverType", "default"),
+                    ("filename", "cover.png"),
+                ],
+                body,
+            )
+            .await?;
+        let url = &reply["coverImage"]["mediaUrl"];
+        url.as_str()
+            .or_else(|| url["url"].as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Failure::Compatibility("Cover upload missing mediaUrl".into()))
     }
     pub async fn groups(&self, token: &str) -> Result<Vec<Group>> {
         let groups = family_library_groups_api::get_groups(&self.configuration(token))

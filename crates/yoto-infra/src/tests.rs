@@ -2729,3 +2729,45 @@ async fn delete_book_checks_membership_and_keeps_unrelated_playlist_tracks() {
     );
     assert!(!service.store.missing(asset.id).unwrap());
 }
+
+#[tokio::test]
+async fn artwork_upload_handles_object_metadata_and_large_managed_covers() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::*};
+    let server = MockServer::start().await;
+    let mut api = crate::api::YotoGateway::new().unwrap();
+    api.host = server.uri();
+    let tmp = tempfile::tempdir().unwrap();
+    let icon = tmp.path().join("icon.png");
+    image::RgbImage::new(16, 16).save(&icon).unwrap();
+    Mock::given(method("POST")).and(path("/media/displayIcons/user/me/upload")).and(query_param("autoConvert","false")).and(header("Authorization","Bearer token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"displayIcon":{"mediaId":"icon-ref","userId":{"id":"owner"},"displayIconId":{"id":"display"},"url":{"url":"https://example.test/icon"}}}))).expect(1).mount(&server).await;
+    assert_eq!(
+        api.upload_icon("token", &icon).await.unwrap().as_str(),
+        "icon-ref"
+    );
+    let cover = if let Some(input) = std::env::var_os("SPOOL_TEST_COVER") {
+        std::path::PathBuf::from(input)
+    } else {
+        let file = tmp.path().join("large.png");
+        let mut pixels = image::RgbImage::new(1800, 1800);
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), pixels.as_mut());
+        pixels.save(&file).unwrap();
+        file
+    };
+    let original = crate::recovery::checksum(&cover).unwrap();
+    assert!(cover.metadata().unwrap().len() > 8_000_000);
+    Mock::given(method("POST")).and(path("/media/coverImage/user/me/upload"))
+        .respond_with(|req:&wiremock::Request|{
+            assert!(req.body.len()<=4*1024*1024);
+            let img=image::load_from_memory(&req.body).unwrap();
+            assert_eq!(img.width(),img.height());
+            assert!(img.width()>=1011);
+            println!("Upload copy {} px, {} bytes", img.width(),req.body.len());
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"coverImage":{"mediaId":{"id":"cover"},"mediaUrl":{"url":"https://example.test/cover"}}}))
+        }).expect(1).mount(&server).await;
+    assert_eq!(
+        api.upload_cover("token", &cover).await.unwrap(),
+        "https://example.test/cover"
+    );
+    assert_eq!(original, crate::recovery::checksum(&cover).unwrap());
+}

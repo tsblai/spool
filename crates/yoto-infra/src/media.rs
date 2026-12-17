@@ -793,6 +793,12 @@ pub fn read_image(path: &Path) -> Result<image::DynamicImage> {
     if std::fs::metadata(path).map_err(storage)?.len() > 8_000_000 {
         return Err(Failure::Validation(messages::IMAGE_TOO_LARGE.into()));
     }
+    read_stored_cover(path)
+}
+
+/// A PNG made from an accepted compressed image can exceed the import byte
+/// limit. Keep the same decoded size and allocation limits for managed files.
+pub(crate) fn read_stored_cover(path: &Path) -> Result<image::DynamicImage> {
     let mut reader = image::ImageReader::open(path)
         .map_err(media_error)?
         .with_guessed_format()

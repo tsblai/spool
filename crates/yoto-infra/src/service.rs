@@ -2954,7 +2954,7 @@ impl Service {
         const COVER_PREVIEW: u32 = 480;
         let asset = self.asset(id)?;
         let lease = self.store.materialize(&asset)?;
-        let image = crate::media::read_image(lease.path())?;
+        let image = crate::media::read_stored_cover(lease.path())?;
         let image = if image.width().max(image.height()) > COVER_PREVIEW {
             image.thumbnail(COVER_PREVIEW, COVER_PREVIEW)
         } else {
