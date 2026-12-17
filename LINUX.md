@@ -211,9 +211,22 @@ After resolving conflicts or a build failure, rerun the command.
 
 Other users can run `git pull --ff-only && ./scripts/linux-install.sh`.
 
+## Search and import from the web
+
+In **Imports**, use the same box for links and search terms. Paste a URL to
+show the available import actions. Spool detects the source locally. A public
+HTTPS URL from an unrecognized host is treated as a possible podcast feed
+and checked when you choose an episode order.
+
+To find content, type a title and click **Search**. Choose Apple Podcasts,
+YouTube, Internet Archive, AudioVault movies or AudioVault TV shows to open
+results in your browser. Paste the selected link back into Spool. Radio
+Browser opens the station search in **Radio** with your query filled in.
+AudioVault uses the saved download workflow below.
+
 ## Import YouTube audio
 
-Open **Imports → YouTube** and paste a public video, Shorts, YouTube Music
+Open **Imports** and paste a public video, Shorts, YouTube Music
 or playlist URL. **Import video** extracts one video even if the URL includes
 a playlist. **Import playlist** uses the playlist ID in the link and imports
 available tracks in order as a single library book.
@@ -232,21 +245,22 @@ Some YouTube formats require a JavaScript runtime supported by yt-dlp.
 
 ## Import an Internet Archive folder
 
-In **Imports → Internet Archive**, paste an item identifier, an
+In **Imports**, paste an
 `https://archive.org/details/IDENTIFIER` link or a
 `https://archive.org/download/IDENTIFIER/FOLDER/` link. Choose **Import folder**.
+For a bare item identifier, enter it and choose **Search → Import by Archive ID**.
 Spool reads the public file list, prefers playable originals over alternate
 formats and includes nested folders. It accepts up to 1 GiB per online track.
 Restricted items require a separate authorized download.
 
 ## Find a film or TV show
 
-In **Imports → AudioVault**, type the title and choose **Find movie** or
-**Find TV show**. Sign in and choose the matching download in your browser.
+In **Imports**, type the title and choose **Search → AudioVault movies** or
+**AudioVault TV shows**. Sign in and choose the matching download in your browser.
 If the site redirects you after verification, repeat the search. In Spool,
 choose **Import download** and select the audio files or a season ZIP.
-The title field becomes the book name. Include the season number if you want
-separate books. ZIP imports accept up to 5,000 entries, 1 GiB per audio track
+The search term becomes the book name. For a direct AudioVault link without
+a search term, Spool uses the first downloaded filename. ZIP imports accept up to 5,000 entries, 1 GiB per audio track
 and 8 GiB of audio in total. Spool leaves your browser download in place.
 
 Both sources add audio to the same library and create local playlists in
@@ -256,7 +270,7 @@ tracks in the library. Only import material you have permission to use.
 
 ## Import a podcast
 
-Open **Import audio**, paste an Apple Podcasts link or public HTTPS RSS feed under **Import a podcast**
+Open **Imports**, paste an Apple Podcasts link or public HTTPS RSS feed
 and select **Newest first** or **Oldest first**. Either button starts downloading
 the whole available feed, including linked next pages. Apple episode links
 also import the full show. Spool looks up the show ID in the linked storefront

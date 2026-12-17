@@ -644,7 +644,7 @@ async fn episode(
 }
 
 /// Resolve only the show ID. Do not forward tracking parameters or an episode's ?i=.
-fn apple_lookup(url: &Url) -> Result<Option<(u64, Url)>> {
+pub(crate) fn apple_lookup(url: &Url) -> Result<Option<(u64, Url)>> {
     if !matches!(
         url.domain(),
         Some("podcasts.apple.com" | "itunes.apple.com")

@@ -47,15 +47,11 @@ pub struct AppView {
     pub job_page: Option<Arc<Vec<Job>>>,
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
-    import_tab: imports::ImportTab,
-    youtube_url: Entity<InputState>,
-    archive_url: Entity<InputState>,
-    vault_title: Entity<InputState>,
+    web_input: Entity<InputState>,
     servers: servers::Panel,
     audiobooks: BTreeMap<std::path::PathBuf, String>,
     active_audiobooks: std::collections::BTreeSet<std::path::PathBuf>,
     radio: radio::Panel,
-    podcast_url: Entity<InputState>,
     podcast_strip_ads: bool,
     rescan_book: Option<String>,
     podcast_status: String,
@@ -166,10 +162,20 @@ impl AppView {
             .new(|cx| InputState::new(window, cx).placeholder(tr!("Rechercher dans vos médias…")));
         let new_title =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Titre de la playlist")));
+        let web_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Paste a URL or enter search terms"));
         let mut subscriptions = vec![cx.observe(&search, |view, _, cx| {
             view.filter_library(cx);
             cx.notify();
         })];
+        subscriptions.push(cx.subscribe(
+            &web_input,
+            |_, _, event: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(cx.observe(&new_title, |_, _, cx| cx.notify()));
         let PreparedSnapshot {
             snapshot,
@@ -239,15 +245,7 @@ impl AppView {
             servers: servers::Panel::new(window, cx),
             radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
-            import_tab: imports::ImportTab::Podcast,
-            youtube_url: cx
-                .new(|cx| InputState::new(window, cx).placeholder("YouTube video or playlist URL")),
-            archive_url: cx
-                .new(|cx| InputState::new(window, cx).placeholder("https://archive.org/details/…")),
-            vault_title: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Film or TV show title")),
-            podcast_url: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Apple Podcasts or RSS URL")),
+            web_input,
             rescan_book: None,
             podcast_status: String::new(),
             podcast_stop: None,

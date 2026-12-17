@@ -3,13 +3,8 @@ use crate::podcast::pending::Pending;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::spinner::Spinner;
 use yoto_infra::service::ConflictChoice;
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum ImportTab {
-    Podcast,
-    YouTube,
-    Archive,
-    Vault,
-}
+#[path = "web_import.rs"]
+mod web_import;
 impl AppView {
     /// Remove finished activities from the list. An older page is a copy taken when it
     /// was opened, so it is updated here as well.
@@ -97,35 +92,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                 .values()
                 .map(|status| theme::note(status.clone())),
         )
-        .child(
-            div().flex().flex_wrap().gap(px(6.)).children(
-                [
-                    (ImportTab::Podcast, "Podcast"),
-                    (ImportTab::YouTube, "YouTube"),
-                    (ImportTab::Archive, "Internet Archive"),
-                    (ImportTab::Vault, "AudioVault"),
-                ]
-                .map(|(tab, label)| {
-                    theme::segment(
-                        Button::new(label).label(label).on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                v.import_tab = tab;
-                                cx.notify();
-                            },
-                        )),
-                        view.import_tab == tab,
-                        theme::Height::Small,
-                        cx,
-                    )
-                }),
-            ),
-        )
-        .child(match view.import_tab {
-            ImportTab::Podcast => view.podcast_panel(cx),
-            ImportTab::YouTube => view.youtube_panel(cx),
-            ImportTab::Archive => view.archive_panel(cx),
-            ImportTab::Vault => view.vault_panel(cx),
-        })
+        .child(view.web_panel(cx))
         .children(view.podcast_stop.as_ref().map(|_| {
             theme::pill(
                 Button::new("stop-import")
@@ -926,152 +893,6 @@ impl AppView {
         }
         lists
     }
-    fn vault_panel(&self, cx: &mut Context<Self>) -> Div {
-        use crate::podcast::collections::Source;
-        use theme::{Height, Look};
-        let busy = self.podcast_stop.is_some();
-        let mut search = div().flex().flex_wrap().gap(px(8.));
-        for (id, label) in [("movies", "Find movie"), ("shows", "Find TV show")] {
-            search = search.child(theme::pill(
-                Button::new(id)
-                    .label(label)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let name = v.vault_title.read(cx).value();
-                        if name.trim().is_empty() {
-                            v.warn("Enter a film or TV show title.".into(), cx);
-                            return;
-                        }
-                        let mut url =
-                            reqwest::Url::parse(&format!("https://audiovault.net/{id}")).unwrap();
-                        url.query_pairs_mut().append_pair("search", name.trim());
-                        if webbrowser::open(url.as_str()).is_err() {
-                            v.warn("Could not open AudioVault in your browser.".into(), cx);
-                        }
-                    })),
-                Look::Outline,
-                Height::Medium,
-                false,
-                cx,
-            ));
-        }
-        search = search.child(theme::pill(
-            Button::new("vault-pick")
-                .label("Import download")
-                .on_click(cx.listener(|v, _, _, cx| {
-                    let title = v.vault_title.read(cx).value().trim().to_owned();
-                    if title.is_empty() {
-                        v.warn("Enter the title for this book.".into(), cx);
-                        return;
-                    }
-                    cx.spawn(async move |weak, cx| {
-                        let mut types = AUDIO_EXTENSIONS.to_vec();
-                        types.push("zip");
-                        let mut dialog = rfd::AsyncFileDialog::new()
-                            .set_title("Choose AudioVault audio or season ZIP")
-                            .add_filter("Audio and ZIP", &types);
-                        if let Some(home) = std::env::home_dir() {
-                            dialog = dialog.set_directory(home.join("Downloads"));
-                        }
-                        if let Some(files) = dialog.pick_files().await {
-                            let paths = files.into_iter().map(|f| f.path().to_owned()).collect();
-                            let _ = weak.update(cx, |v, cx| {
-                                v.start_import(Some(Source::Vault(title, paths)), false, cx)
-                            });
-                        }
-                    })
-                    .detach();
-                })),
-            Look::Primary,
-            Height::Medium,
-            busy,
-            cx,
-        ));
-        let help = "Enter a title, choose a result in your browser and download it. Import the saved audio or season ZIP here.";
-        theme::inset()
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .child(theme::heading("AudioVault", 17.))
-            .child(theme::note(help))
-            .child(theme::small_field(Input::new(&self.vault_title)))
-            .child(search)
-    }
-    fn youtube_panel(&self, cx: &mut Context<Self>) -> Div {
-        let mut actions = div().flex().flex_wrap().gap(px(8.));
-        for (id, label, playlist) in [
-            ("yt-video", "Import video", false),
-            ("yt-playlist", "Import playlist", true),
-        ] {
-            let button = Button::new(id)
-                .label(label)
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    let raw = v.youtube_url.read(cx).value().to_string();
-                    match crate::podcast::youtube::source(&raw, playlist) {
-                        Ok(input) => v.start_import(Some(input), false, cx),
-                        Err(error) => v.warn(error.to_string(), cx),
-                    }
-                }));
-            actions = actions.child(theme::pill(
-                button,
-                if playlist {
-                    theme::Look::Outline
-                } else {
-                    theme::Look::Primary
-                },
-                theme::Height::Medium,
-                self.podcast_stop.is_some(),
-                cx,
-            ));
-        }
-        theme::inset()
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .child(theme::heading("YouTube", 17.))
-            .child(theme::small_field(Input::new(&self.youtube_url)))
-            .child(actions)
-    }
-    fn archive_panel(&self, cx: &mut Context<Self>) -> Div {
-        use theme::{Height, Look};
-        let help =
-            "Paste an item or download folder URL to import available audio in filename order.";
-        let button = Button::new("archive-fetch")
-            .label("Import folder")
-            .on_click(cx.listener(|v, _, _, cx| {
-                let raw = v.archive_url.read(cx).value().to_string();
-                v.start_import(
-                    Some(crate::podcast::collections::Source::Archive(raw)),
-                    false,
-                    cx,
-                )
-            }));
-        theme::inset()
-            .flex()
-            .flex_col()
-            .gap(px(9.))
-            .child(theme::heading("Internet Archive", 17.))
-            .child(theme::note(help))
-            .child(theme::small_field(Input::new(&self.archive_url)))
-            .child(div().flex().child(theme::pill(
-                button,
-                Look::Primary,
-                Height::Medium,
-                self.podcast_stop.is_some(),
-                cx,
-            )))
-    }
-    fn start_import(
-        &mut self,
-        online: Option<crate::podcast::collections::Source>,
-        newest: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.podcast_stop.is_some() {
-            return;
-        }
-        let source = self.podcast_url.read(cx).value().to_string();
-        self.launch_import(online, source, newest, self.podcast_strip_ads, None, cx);
-    }
     pub(super) fn rescan_book_source(
         &mut self,
         key: String,
@@ -1084,14 +905,7 @@ impl AppView {
             return;
         }
         if let Some(feed) = self.snapshot.podcasts.get(&key) {
-            self.launch_import(
-                None,
-                feed.url.clone(),
-                feed.newest,
-                feed.strip_ads,
-                Some(key),
-                cx,
-            );
+            self.launch_podcast(feed.url.clone(), feed.newest, feed.strip_ads, Some(key), cx);
             return;
         }
         let field = cx.new(|cx| {
@@ -1119,7 +933,7 @@ impl AppView {
                         if archive {
                             view.rescan_archive(key.clone(), url, cx);
                         } else {
-                            view.launch_import(None, url, newest, false, Some(key.clone()), cx);
+                            view.launch_podcast(url, newest, false, Some(key.clone()), cx);
                         }
                     });
                     window.close_dialog(cx);
@@ -1148,28 +962,23 @@ impl AppView {
             )
         }
     }
-    fn launch_import(
+    fn launch_podcast(
         &mut self,
-        online: Option<crate::podcast::collections::Source>,
         source: String,
         newest: bool,
         strip_ads: bool,
         rescan: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.podcast_stop.is_some() {
-            return;
-        }
-        let pending = match online {
-            Some(input) => Pending::Collection(input),
-            None => Pending::Podcast {
+        self.begin_import(
+            Some(Pending::Podcast {
                 source,
                 newest,
                 strip_ads,
                 rescan,
-            },
-        };
-        self.begin_import(Some(pending), cx);
+            }),
+            cx,
+        );
     }
     pub(super) fn stop_import(&mut self, cx: &mut Context<Self>) {
         if let Some(stop) = &self.podcast_stop {
@@ -1203,6 +1012,9 @@ impl AppView {
     }
     fn begin_import(&mut self, request: Option<Pending>, cx: &mut Context<Self>) {
         use crate::podcast::collections::Source;
+        if self.podcast_stop.is_some() {
+            return;
+        }
         let profile = self.service.profile().to_owned();
         let lock = match Pending::lock(&profile) {
             Ok(lock) => lock,
@@ -1227,15 +1039,6 @@ impl AppView {
                     return;
                 }
             },
-        };
-        self.import_tab = match &pending {
-            Pending::Podcast { .. } => ImportTab::Podcast,
-            Pending::Collection(Source::Yoto(..)) => self.import_tab,
-            Pending::Collection(Source::YouTube { .. }) => ImportTab::YouTube,
-            Pending::Collection(Source::Archive(_) | Source::RescanArchive { .. }) => {
-                ImportTab::Archive
-            }
-            Pending::Collection(Source::Vault(..)) => ImportTab::Vault,
         };
         self.rescan_book = match &pending {
             Pending::Podcast { rescan, .. } => rescan.clone(),
@@ -1303,7 +1106,7 @@ impl AppView {
         .detach();
         cx.notify();
     }
-    fn podcast_panel(&self, cx: &mut Context<Self>) -> Div {
+    fn podcast_panel(&self, source: String, cx: &mut Context<Self>) -> Div {
         use theme::{Height, Look};
         let fr = crate::i18n::language() == crate::i18n::Language::French;
         let mut actions = div().flex().flex_wrap().gap(px(8.));
@@ -1328,10 +1131,19 @@ impl AppView {
                     },
                 ),
             ] {
+                let source = source.clone();
                 actions = actions.child(theme::pill(
                     Button::new(id)
                         .label(label)
-                        .on_click(cx.listener(move |v, _, _, cx| v.start_import(None, newest, cx))),
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.launch_podcast(
+                                source.clone(),
+                                newest,
+                                v.podcast_strip_ads && crate::podcast::minuspod::configured(),
+                                None,
+                                cx,
+                            )
+                        })),
                     Look::Primary,
                     Height::Medium,
                     false,
@@ -1346,17 +1158,13 @@ impl AppView {
             } else {
                 "Strip ads"
             })
-            .checked(self.podcast_strip_ads)
+            .checked(available && self.podcast_strip_ads)
             .disabled(!available || self.podcast_stop.is_some())
             .on_click(cx.listener(|v, checked, _, cx| {
                 v.podcast_strip_ads = *checked;
                 cx.notify();
             }));
-        theme::inset().flex().flex_col().gap(px(10.))
-            .child(theme::heading(if fr{"Importer un podcast"}else{"Import a podcast"},17.))
-            .child(theme::note(if fr{"Collez un lien Apple Podcasts ou RSS pour importer toute la série."}else{"Paste an Apple Podcasts or RSS link. Show and episode links import the entire available series."}))
-            .child(theme::small_field(Input::new(&self.podcast_url)))
-            .child(checkbox).child(actions)
+        actions.items_center().child(checkbox)
     }
 }
 

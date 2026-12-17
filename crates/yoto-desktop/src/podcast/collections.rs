@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Source {
     Yoto(yoto_domain::AccountId, yoto_domain::CardId),
     Archive(String),
@@ -30,7 +30,7 @@ fn audio(name: &str) -> bool {
         crate::ui::AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
     })
 }
-pub(super) fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -46,7 +46,7 @@ fn stem(s: &str) -> String {
             .unwrap_or(s),
     )
 }
-fn location(raw: &str) -> Result<(String, String)> {
+pub(crate) fn location(raw: &str) -> Result<(String, String)> {
     let raw = raw.trim();
     let (id, folder) = if raw.contains("://") {
         let u = Url::parse(raw)?;

@@ -152,6 +152,24 @@ impl AppView {
         .detach();
         cx.notify();
     }
+    pub(super) fn find_station(
+        &mut self,
+        term: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Route::Radio, cx);
+        if self.radio.searching {
+            self.warn("A station search is already running.".into(), cx);
+            return;
+        }
+        self.radio
+            .query
+            .update(cx, |input, cx| input.set_value(term.clone(), window, cx));
+        if !term.is_empty() {
+            self.search_radio(cx);
+        }
+    }
     fn search_radio(&mut self, cx: &mut Context<Self>) {
         let query = self.radio.query.read(cx).value().trim().to_owned();
         if self.radio.searching {
