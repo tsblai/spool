@@ -6,7 +6,7 @@ use crate::{
     api::{Group, Icon, RemoteCard, YotoGateway},
     assets::{AssetStore, Lease},
     auth::TokenBroker,
-    db::{Database, Table},
+    db::{Database, JobQueue, Table},
     media::Tools,
     now, storage,
 };
@@ -1063,6 +1063,10 @@ impl Service {
             }
         }
         let _scanner = AbortScan(scanner);
+        // Reserve each slot before spawning: the job can remain Queued until
+        // its first phase, for example while waiting for an account lock.
+        let mut workers = tokio::task::JoinSet::new();
+        let mut active = std::collections::HashMap::<tokio::task::Id, (JobId, JobQueue)>::new();
         let mut cleaned = None;
         let mut organized = None;
         let mut last_layout = std::time::Instant::now();
@@ -1074,7 +1078,8 @@ impl Service {
                 .map(|t| service.db.table_generation(t));
             // Coalesce changes during a batch instead of walking the entire library per file.
             let generation = service.db.table_generation(Table::Job);
-            let drained = idle.is_some_and(|(version, _)| version == generation);
+            let drained =
+                active.is_empty() && idle.is_some_and(|(version, _)| version == generation);
             let bindings = service.db.table_generation(Table::Binding);
             if drained && cleaned != Some(bindings) {
                 let owner = service.clone();
@@ -1108,17 +1113,38 @@ impl Service {
                     _ => eprintln!("Unable to organize library assets"),
                 }
             }
-            if idle
-                .is_some_and(|(version, at)| generation == version && at.is_none_or(|t| t > now()))
+            if active.len() == 2
+                || idle.is_some_and(|(version, at)| {
+                    generation == version && at.is_none_or(|t| t > now())
+                })
             {
-                tokio::select! {_ = service.notify.notified()=>{},_ = tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+                tokio::select! {
+                    biased;
+                    Some(done) = workers.join_next_with_id(), if !active.is_empty() => {
+                        let task = match &done {
+                            Ok((task, _)) => *task,
+                            Err(error) => error.id(),
+                        };
+                        let (id, _) = active.remove(&task).expect("tracked scheduler worker");
+                        idle = None;
+                        if let Err(error) = done {
+                            service.interrupted_job(id, error).await;
+                        }
+                    }
+                    _ = service.notify.notified(), if active.len() < 2 => {},
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if active.len() < 2 => {},
+                }
                 continue;
             }
+            let queue = active
+                .values()
+                .next()
+                .map_or(JobQueue::Any, |(_, busy)| busy.remaining());
             let db = service.clone();
             let read = tokio::task::spawn_blocking(move || -> Result<_> {
-                let job = db.db.next_job(now())?;
+                let job = db.db.next_job(now(), queue)?;
                 let wake = if job.is_none() {
-                    db.db.next_wake()?
+                    db.db.next_wake(queue)?
                 } else {
                     None
                 };
@@ -1138,43 +1164,41 @@ impl Service {
                     service
                         .scheduler_warning(Some("Unable to read the job queue. Retrying…".into()));
                     eprintln!("Job scheduler read failed ({error}), retrying in {delay}s");
-                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    // A finished worker or newly admitted job can interrupt backoff.
+                    // In particular a damaged entry in one queue must not stall the other.
+                    idle = Some((generation, Some(now().saturating_add(delay))));
                     delay = (delay * 2).min(30);
                     continue;
                 }
             };
             if let Some(job) = next {
-                // JoinSet aborts the worker if the owner shuts down. A panic in a
-                // single job must not terminate the dispatcher or replay its effects.
-                let id = job.id;
-                let mut worker = tokio::task::JoinSet::new();
+                let slot = (job.id, JobQueue::for_job(&job));
                 let owner = service.clone();
-                worker.spawn(async move { owner.run_job(job).await });
-                if let Some(Err(error)) = worker.join_next().await {
-                    eprintln!("Background job {id} interrupted: {error}");
-                    if let Ok(mut active) = service.jobs.lock() {
-                        active.remove(&id);
-                    }
-                    service
-                        .retry_job_io(id, "record interrupted job", || {
-                            let Some(mut job) =
-                                service.db.get::<Job>(Table::Job, &id.to_string())?
-                            else {
-                                return Ok(());
-                            };
-                            job.state = if matches!(job.request, JobRequest::Publish { .. }) {
-                                JobState::Reconciling
-                            } else {
-                                JobState::Failed {
-                                    failure: storage("Background job interrupted"),
-                                }
-                            };
-                            service.db.finish_attempt(&job)
-                        })
-                        .await;
-                }
+                let handle = workers.spawn(async move { owner.run_job(job).await });
+                active.insert(handle.id(), slot);
             }
         }
+    }
+
+    async fn interrupted_job(&self, id: JobId, error: tokio::task::JoinError) {
+        eprintln!("Background job {id} interrupted: {error}");
+        if let Ok(mut active) = self.jobs.lock() {
+            active.remove(&id);
+        }
+        self.retry_job_io(id, "record interrupted job", || {
+            let Some(mut job) = self.db.get::<Job>(Table::Job, &id.to_string())? else {
+                return Ok(());
+            };
+            job.state = if matches!(job.request, JobRequest::Publish { .. }) {
+                JobState::Reconciling
+            } else {
+                JobState::Failed {
+                    failure: storage("Background job interrupted"),
+                }
+            };
+            self.db.finish_attempt(&job)
+        })
+        .await;
     }
     fn account_session(&self, account: &AccountId) -> Result<Arc<AccountSession>> {
         if self

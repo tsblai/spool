@@ -1581,3 +1581,131 @@ async fn indexed_scheduler_projects_latest_recipe_and_only_changed_progress() {
         MediaSyncState::LocalOnly
     ));
 }
+
+#[tokio::test]
+async fn indexed_scheduler_imports_in_order_while_yoto_upload_is_blocked() {
+    use tokio::{
+        net::TcpListener,
+        time::{Duration, sleep, timeout},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    let (service, account) = fixture(root.path().join("catalogue"), server.uri());
+    let input = root.path().join("tone.mp3");
+    assert!(
+        std::process::Command::new(&service.tools.ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1"
+            ])
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let original = service.store.put(&input, "mp3").unwrap();
+    service
+        .db
+        .put(Table::Asset, &original.id.to_string(), &original)
+        .unwrap();
+    let (media, mut recipe) = crate::tests::catalogue_fixture(&service, original.id, "Uploading");
+    recipe.result = Some(original.id);
+    recipe.info = Some(media.info.clone());
+    service
+        .db
+        .put(Table::Recipe, &recipe.id.to_string(), &recipe)
+        .unwrap();
+    let mut playlist = Playlist::new("Slow upload".into()).unwrap();
+    playlist.add_media(&media, recipe.id).unwrap();
+    service.db.save_playlist(&playlist).unwrap();
+
+    // Accept the PUT but deliberately withhold the HTTP reply. No timing
+    // assumption about the relative speed of FFmpeg and the network.
+    let storage = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/signed", storage.local_addr().unwrap());
+    Mock::given(method("GET"))
+        .and(path("/media/transcode/audio/uploadUrl"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload":{"uploadId":"blocked","uploadUrl":url}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let upload = service
+        .enqueue(JobRequest::Publish {
+            account,
+            snapshot: Box::new(playlist),
+        })
+        .unwrap();
+    let worker = service.start();
+    let (socket, _) = timeout(Duration::from_secs(10), storage.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = service
+        .enqueue(JobRequest::Encode {
+            recipe: RecipeId::new(),
+        })
+        .unwrap();
+    let paths = ["first.mp3", "second.mp3"].map(|name| root.path().join(name));
+    for file in &paths {
+        std::fs::copy(&input, file).unwrap();
+    }
+    service
+        .execute(Command::Import(
+            paths
+                .iter()
+                .map(|path| ImportSelection::LocalFile { path: path.clone() })
+                .collect(),
+        ))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(15), async {
+        loop {
+            let snap = service.snapshot().unwrap();
+            if snap.media.len() == 3 {
+                let names = snap.media[1..]
+                    .iter()
+                    .map(|m| {
+                        let Provenance::LocalFile { name } = &m.provenance;
+                        name.as_str()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(names, ["first.mp3", "second.mp3"]);
+                let imports = snap
+                    .jobs
+                    .iter()
+                    .filter(|j| matches!(j.request, JobRequest::Import { .. }))
+                    .collect::<Vec<_>>();
+                assert_eq!(imports.len(), 2);
+                assert!(
+                    imports
+                        .iter()
+                        .all(|j| matches!(j.state, JobState::Completed { .. }) && j.attempts == 1)
+                );
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("imports were held behind the blocked upload");
+    assert!(matches!(
+        service.job(upload).unwrap().state,
+        JobState::Running {
+            phase: JobPhase::Uploading { .. }
+        }
+    ));
+    assert!(matches!(
+        service.job(waiting).unwrap().state,
+        JobState::Queued
+    ));
+    worker.abort();
+    let _ = worker.await;
+    drop(socket);
+}

@@ -12,6 +12,9 @@ pub(super) fn ensure_lookup_indexes(c: &Connection) -> Result<()> {
         WHERE json_extract(payload,'$.value.request.Encode.recipe') IS NOT NULL;
         CREATE INDEX IF NOT EXISTS jobs_encoded_asset ON jobs(json_extract(payload,'$.value.state.Completed.output.Encoded.asset'))
         WHERE json_extract(payload,'$.value.state.Completed.output.Encoded.asset') IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS jobs_due_kind ON jobs(
+            json_type(payload,'$.value.request.Import') IS NOT NULL,scheduled_at
+        ) WHERE scheduled_at IS NOT NULL;
         CREATE INDEX IF NOT EXISTS recipe_jobs ON job_recipes(recipe,job);
     ").map_err(storage)
 }
@@ -81,6 +84,32 @@ pub(super) fn related_jobs(
     .collect()
 }
 
+// One worker handles imports in admission order. Keep encodes and
+// publications serialized because both can prepare the same recipe.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum JobQueue {
+    Any,
+    Imports,
+    Other,
+}
+impl JobQueue {
+    pub(crate) fn for_job(job: &Job) -> Self {
+        match job.request {
+            JobRequest::Import { .. } => Self::Imports,
+            JobRequest::Encode { .. } | JobRequest::Publish { .. } => Self::Other,
+        }
+    }
+    pub(crate) fn remaining(self) -> Self {
+        match self {
+            Self::Imports => Self::Other,
+            Self::Other => Self::Imports,
+            Self::Any => Self::Any,
+        }
+    }
+}
+const DUE_KIND: &str = "SELECT id,payload FROM jobs INDEXED BY jobs_due_kind
+ WHERE scheduled_at<=?1 AND (json_type(payload,'$.value.request.Import') IS NOT NULL)=?2
+ ORDER BY scheduled_at,rowid";
 const DUE: &str = "SELECT id,payload FROM jobs INDEXED BY jobs_due
  WHERE scheduled_at<=?1 ORDER BY scheduled_at,rowid";
 
@@ -141,12 +170,21 @@ impl Database {
     }
 
     /// Do not let a single unreadable request starve later runnable jobs.
-    pub(crate) fn next_job(&self, now: u64) -> Result<Option<Job>> {
+    pub(crate) fn next_job(&self, now: u64, queue: JobQueue) -> Result<Option<Job>> {
         let c = self.lock()?;
-        let mut q = c.prepare(DUE).map_err(storage)?;
-        let mut rows = q
-            .query([i64::try_from(now).map_err(storage)?])
+        let mut q = c
+            .prepare(if queue == JobQueue::Any {
+                DUE
+            } else {
+                DUE_KIND
+            })
             .map_err(storage)?;
+        let at = i64::try_from(now).map_err(storage)?;
+        let mut rows = match queue {
+            JobQueue::Any => q.query([at]),
+            _ => q.query(params![at, queue == JobQueue::Imports]),
+        }
+        .map_err(storage)?;
         let mut invalid = None;
         while let Some(row) = rows.next().map_err(storage)? {
             let id: String = row.get(0).map_err(storage)?;
@@ -164,15 +202,23 @@ impl Database {
         invalid.map_or(Ok(None), Err)
     }
 
-    pub(crate) fn next_wake(&self) -> Result<Option<u64>> {
-        let at: Option<i64> = self
-            .lock()?
-            .query_row(
+    pub(crate) fn next_wake(&self, queue: JobQueue) -> Result<Option<u64>> {
+        let c = self.lock()?;
+        let at: Option<i64> = match queue {
+            JobQueue::Any => c.query_row(
                 "SELECT min(scheduled_at) FROM jobs WHERE scheduled_at IS NOT NULL",
                 [],
                 |r| r.get(0),
-            )
-            .map_err(storage)?;
+            ),
+            _ => c.query_row(
+                "SELECT min(scheduled_at) FROM jobs INDEXED BY jobs_due_kind
+                 WHERE scheduled_at IS NOT NULL
+                   AND (json_type(payload,'$.value.request.Import') IS NOT NULL)=?1",
+                [queue == JobQueue::Imports],
+                |r| r.get(0),
+            ),
+        }
+        .map_err(storage)?;
         Ok(at.map(|n| n.max(0) as u64))
     }
 
@@ -381,7 +427,17 @@ mod tests {
             dismissed: false,
         });
         db.admit_jobs(&jobs).unwrap();
-        assert_eq!(db.next_job(1).unwrap().unwrap().id, jobs[0].id);
+        assert!(db.next_job(1, JobQueue::Other).unwrap().is_none());
+        assert_eq!(db.next_wake(JobQueue::Other).unwrap(), None);
+        assert_eq!(
+            db.next_job(1, JobQueue::Imports).unwrap().unwrap().id,
+            jobs[0].id
+        );
+        assert_eq!(db.next_wake(JobQueue::Imports).unwrap(), Some(0));
+        assert_eq!(
+            db.next_job(1, JobQueue::Any).unwrap().unwrap().id,
+            jobs[0].id
+        );
         let retry = Path::new("other/2.mp3");
         let (_, active) = db.import_status(retry).unwrap();
         assert_eq!(active.len(), 1);
@@ -389,7 +445,10 @@ mod tests {
         jobs[0].state = JobState::Cancelled;
         db.put(Table::Job, &jobs[0].id.to_string(), &jobs[0])
             .unwrap();
-        assert_eq!(db.next_job(1).unwrap().unwrap().id, jobs[1].id);
+        assert_eq!(
+            db.next_job(1, JobQueue::Any).unwrap().unwrap().id,
+            jobs[1].id
+        );
         assert!(db.import_status(retry).unwrap().1.is_empty());
         assert_eq!(
             db.import_status(&root.path().join("2.mp3"))
@@ -422,9 +481,12 @@ mod tests {
         old.put(Table::Job, &j.id.to_string(), &j).unwrap();
         drop(old);
         let db = Database::open(&path, &key).unwrap();
-        assert_eq!(db.next_wake().unwrap(), Some(42));
-        assert!(db.next_job(41).unwrap().is_none());
-        assert_eq!(db.next_job(42).unwrap().unwrap().id, j.id);
+        assert_eq!(db.next_wake(JobQueue::Any).unwrap(), Some(42));
+        assert_eq!(db.next_wake(JobQueue::Other).unwrap(), Some(42));
+        assert_eq!(db.next_wake(JobQueue::Imports).unwrap(), None);
+        assert_eq!(db.next_job(42, JobQueue::Other).unwrap().unwrap().id, j.id);
+        assert!(db.next_job(41, JobQueue::Any).unwrap().is_none());
+        assert_eq!(db.next_job(42, JobQueue::Any).unwrap().unwrap().id, j.id);
         j.state = JobState::Completed {
             output: JobOutput::Encoded {
                 asset: AssetId::new(),
@@ -452,19 +514,19 @@ mod tests {
             unreachable!()
         };
         assert!(roots.contains(&asset));
-        assert!(db.next_job(100).unwrap().is_none());
-        assert_eq!(db.next_wake().unwrap(), None);
+        assert!(db.next_job(100, JobQueue::Any).unwrap().is_none());
+        assert_eq!(db.next_wake(JobQueue::Any).unwrap(), None);
         j.state = JobState::Queued;
         db.put(Table::Job, &j.id.to_string(), &j).unwrap();
-        assert_eq!(db.next_job(0).unwrap().unwrap().id, j.id);
+        assert_eq!(db.next_job(0, JobQueue::Any).unwrap().unwrap().id, j.id);
         db.verify().unwrap();
         let converted = root.path().join("copy.db");
         db.convert(&converted, Some(&key)).unwrap();
         let copy = Database::open(&converted, &key).unwrap();
         copy.verify().unwrap();
-        assert_eq!(copy.next_job(0).unwrap().unwrap().id, j.id);
+        assert_eq!(copy.next_job(0, JobQueue::Any).unwrap().unwrap().id, j.id);
         j.state = JobState::Cancelled;
         copy.put(Table::Job, &j.id.to_string(), &j).unwrap();
-        assert!(copy.next_job(0).unwrap().is_none());
+        assert!(copy.next_job(0, JobQueue::Any).unwrap().is_none());
     }
 }

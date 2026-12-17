@@ -33,6 +33,7 @@ const UPGRADES: [&str; 4] = [
 ];
 #[path = "job_index.rs"]
 mod job_index;
+pub(crate) use job_index::JobQueue;
 impl Database {
     pub(crate) fn podcasts(&self) -> Result<std::collections::BTreeMap<String, PodcastFeed>> {
         self.saved_sources("rss:podcast:*")

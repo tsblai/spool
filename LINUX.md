@@ -35,6 +35,11 @@ and its audio in the library’s `backups` directory before migrating. Allow
 space for a copy of the library. Close older Spool processes before opening
 the upgraded catalogue. Earlier versions cannot open schema 5.
 
+Library imports run in queue order on a dedicated worker. They can finish
+while Spool uploads tracks or waits for Yoto to process a playlist. Encoding
+and publishing share a separate worker so two jobs cannot prepare the same
+track at once.
+
 The scheduler checks indexed due times and waits for queue changes between
 retries. Completed jobs stay in the same database for recovery and publication
 history. Imports shows the latest 200 jobs, with older entries on earlier
