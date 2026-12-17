@@ -61,6 +61,64 @@ impl Card {
     }
 }
 impl AppView {
+    fn confirm_delete_book(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.podcast_stop.is_some()
+            && (self.rescan_book.as_deref() == Some(key) || self.rescan_book.is_none())
+        {
+            self.warn(
+                "Finish or stop the import before deleting a book.".into(),
+                cx,
+            );
+            return;
+        }
+        let Some(row) = self.search_index.iter().find(|r| r.card.key == key) else {
+            return;
+        };
+        let title = row.card.title.clone();
+        // Include tracks hidden by search, independently of the checkbox selection.
+        let media: Vec<_> = self
+            .snapshot
+            .media
+            .iter()
+            .filter(|m| m.library_key() == key)
+            .map(|m| m.id)
+            .collect();
+        let count = media.len();
+        let files = if count == 1 {
+            label("1 file", "1 fichier").to_owned()
+        } else {
+            format!("{count} {}", label("files", "fichiers"))
+        };
+        let message = if crate::i18n::language() == crate::i18n::Language::French {
+            format!(
+                "Supprimer définitivement {files} de cet ordinateur et retirer les pistes des playlists locales. Votre compte Yoto restera inchangé."
+            )
+        } else {
+            format!(
+                "This permanently deletes {files} from this computer and removes their tracks from local playlists. Your Yoto account stays unchanged."
+            )
+        };
+        let owner = cx.entity().downgrade();
+        let key = key.to_owned();
+        confirm_destructive(
+            window,
+            cx,
+            tr!("Supprimer « {title} » ?", title = title),
+            message,
+            tr!("Supprimer"),
+            move |_, cx| {
+                let _ = owner.update(cx, |v, cx| {
+                    v.send(
+                        Command::DeleteBook {
+                            key: key.clone(),
+                            media: media.clone(),
+                        },
+                        cx,
+                    )
+                });
+            },
+        );
+    }
     pub(super) fn browse(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         if key.as_deref().is_some_and(|k| k.starts_with("album:")) {
             self.sort = CatalogueSort::DiscTrack;
@@ -560,12 +618,20 @@ pub(super) fn edit_menu(
                 let _ = owner.update(cx, |v, cx| edit.open(v, window, cx));
             })
         };
-        let menu = if let Edit::Author(key) = &target {
+        if let Edit::Author(key) = &target {
+            let key = key.clone();
+            let view = owner.clone();
             menu.item(item(Edit::Book(key.clone())))
+                .item(item(target.clone()))
+                .separator()
+                .item(
+                    PopupMenuItem::new(tr!("Supprimer")).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |v, cx| v.confirm_delete_book(&key, window, cx));
+                    }),
+                )
         } else {
-            menu
-        };
-        menu.item(item(target.clone()))
+            menu.item(item(target.clone()))
+        }
     }
 }
 

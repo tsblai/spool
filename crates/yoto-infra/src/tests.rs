@@ -2679,3 +2679,53 @@ async fn playable_card_requests_signed_audio() {
         .unwrap();
     assert_eq!(doc["content"]["chapters"][0]["tracks"][0]["trackUrl"], url);
 }
+
+#[tokio::test]
+async fn delete_book_checks_membership_and_keeps_unrelated_playlist_tracks() {
+    let root = tempfile::tempdir().unwrap();
+    let service = Service::isolated(root.path().join("profile"), tools(), [12; 32]).unwrap();
+    let input = root.path().join("audio");
+    std::fs::write(&input, b"shared recording").unwrap();
+    let asset = service.store.put(&input, "mp3").unwrap();
+    service
+        .db
+        .put(Table::Asset, &asset.id.to_string(), &asset)
+        .unwrap();
+    let (a, ra) = catalogue_fixture(&service, asset.id, "First");
+    let (b, rb) = catalogue_fixture(&service, asset.id, "Second");
+    let (mut unrelated, rc) = catalogue_fixture(&service, asset.id, "Keep");
+    unrelated.provenance = Provenance::LocalFile {
+        name: "archive-keep.audio".into(),
+    };
+    unrelated.recipes.push(rc.id);
+    service
+        .db
+        .put(Table::Media, &unrelated.id.to_string(), &unrelated)
+        .unwrap();
+    let mut p = Playlist::new("Mixed".into()).unwrap();
+    for (m, r) in [(&a, ra), (&b, rb), (&unrelated, rc)] {
+        p.add_media(m, r.id).unwrap();
+    }
+    service.db.save_playlist(&p).unwrap();
+    let delete = |media| Command::DeleteBook {
+        key: a.library_key(),
+        media,
+    };
+    assert!(service.execute(delete(vec![a.id])).await.is_err());
+    assert_eq!(service.snapshot().unwrap().media.len(), 3);
+    service.execute(delete(vec![a.id, b.id])).await.unwrap();
+    let snap = service.snapshot().unwrap();
+    assert_eq!(snap.media.len(), 1);
+    assert_eq!(snap.media[0].id, unrelated.id);
+    assert_eq!(
+        service
+            .playlist(p.id)
+            .unwrap()
+            .chapters
+            .iter()
+            .map(|c| c.tracks.len())
+            .sum::<usize>(),
+        1
+    );
+    assert!(!service.store.missing(asset.id).unwrap());
+}

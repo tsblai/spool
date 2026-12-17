@@ -2048,7 +2048,9 @@ fn command_status(command: &Command) -> Option<(&'static str, &'static str)> {
             tr!("Playlist supprimée de votre compte."),
         ),
         Command::DeleteGroup { .. } => (tr!("Suppression du groupe…"), tr!("Groupe supprimé.")),
-        Command::DeleteMedia { .. } | Command::DeleteMediaBatch { .. } => (
+        Command::DeleteBook { .. }
+        | Command::DeleteMedia { .. }
+        | Command::DeleteMediaBatch { .. } => (
             tr!("Suppression…"),
             tr!("Média supprimé de votre médiathèque."),
         ),

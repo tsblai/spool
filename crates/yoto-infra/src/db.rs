@@ -1187,7 +1187,7 @@ impl Database {
     ) -> Result<()> {
         let mut c = self.lock()?;
         let tx = c.transaction().map_err(storage)?;
-        delete_media_tx(&tx, media, recipe, policy)?;
+        delete_media_tx(&tx, &[media], recipe, policy)?;
         tx.commit().map_err(storage)?;
         self.changed();
         Ok(())
@@ -1250,6 +1250,53 @@ impl Database {
         self.changed_tables(&[Table::Recipe, Table::Asset, Table::Job]);
         Ok(asset.id)
     }
+    // A book is one deletion. Abort the whole transaction if its membership
+    // changed since confirmation or any track is protected by an active job.
+    pub(crate) fn delete_book(&self, key: &str, media: &[MediaId]) -> Result<()> {
+        let mut c = self.lock()?;
+        let tx = c.transaction().map_err(storage)?;
+        let mut expected = media
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let changed = || {
+            Failure::Validation(
+                "The contents of this book changed. Review it before deleting.".into(),
+            )
+        };
+        if media.is_empty() || expected.len() != media.len() {
+            return Err(changed());
+        }
+        {
+            let mut q = tx
+                .prepare("SELECT payload FROM media_items")
+                .map_err(storage)?;
+            let mut rows = q.query([]).map_err(storage)?;
+            while let Some(row) = rows.next().map_err(storage)? {
+                let m: MediaItem = decode(&row.get::<_, String>(0).map_err(storage)?)?;
+                if m.library_key() == key && !expected.remove(&m.id) {
+                    return Err(changed());
+                }
+            }
+        }
+        if !expected.is_empty() {
+            return Err(changed());
+        }
+        delete_media_tx(&tx, media, None, ReferencePolicy::RemovePlaylistTracks)?;
+        tx.execute(
+            "DELETE FROM library_names WHERE id IN (?1,?2)",
+            params![key, book_author_key(key)],
+        )
+        .map_err(storage)?;
+        tx.execute(
+            "DELETE FROM remote_cache WHERE id IN (?1,?2)",
+            params![format!("rss:{key}"), format!("ia:{key}")],
+        )
+        .map_err(storage)?;
+        tx.commit().map_err(storage)?;
+        self.changed();
+        Ok(())
+    }
     /// Deletes every media that can go and keeps the others (still in a playlist, used by a
     /// job, or awaiting reconciliation). Returns the media that were kept.
     pub fn delete_media_batch(
@@ -1262,7 +1309,7 @@ impl Database {
         let mut kept = Vec::new();
         for id in media {
             let savepoint = tx.savepoint().map_err(storage)?;
-            match delete_media_tx(&savepoint, *id, None, policy) {
+            match delete_media_tx(&savepoint, &[*id], None, policy) {
                 Ok(()) => savepoint.commit().map_err(storage)?,
                 // Dropping the savepoint rolls back this media only.
                 Err(Failure::Validation(_)) => kept.push(*id),
@@ -1624,10 +1671,15 @@ impl Database {
 }
 fn delete_media_tx(
     tx: &Connection,
-    media: MediaId,
+    media: &[MediaId],
     recipe: Option<RecipeId>,
     policy: ReferencePolicy,
 ) -> Result<()> {
+    // Load each affected job and playlist only once for the entire book.
+    let selected = media
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
     let records = |table: Table| -> Result<Vec<serde_json::Value>> {
         let mut q = tx
             .prepare(&format!("SELECT payload FROM {}", table.name()))
@@ -1645,7 +1697,7 @@ fn delete_media_tx(
         .iter()
         // Removing a version also removes the parts it was cut into.
         .filter(|r| {
-            r.media == media
+            selected.contains(&r.media)
                 && recipe.is_none_or(|id| id == r.id || r.part.is_some_and(|p| p.of == id))
         })
         .map(|r| r.id)
@@ -1664,7 +1716,7 @@ fn delete_media_tx(
             JobRequest::Encode { recipe } => ids.contains(recipe),
             JobRequest::Publish { snapshot, .. } => refers(snapshot),
             JobRequest::Import { .. } => {
-                matches!(job.state,JobState::Completed{output:JobOutput::Imported{media:id}} if id==media)
+                matches!(job.state,JobState::Completed{output:JobOutput::Imported{media:id}} if selected.contains(&id))
             }
         };
         if related {
@@ -1757,14 +1809,19 @@ fn delete_media_tx(
             .map_err(storage)?;
     }
     if recipe.is_none() {
-        tx.execute(
-            "DELETE FROM remote_cache WHERE id=?1",
-            [format!("waveform:{media}")],
-        )
-        .map_err(storage)?;
-        tx.execute("DELETE FROM media_items WHERE id=?1", [media.to_string()])
+        for media in media {
+            tx.execute(
+                "DELETE FROM remote_cache WHERE id=?1",
+                [format!("waveform:{media}")],
+            )
             .map_err(storage)?;
+            tx.execute("DELETE FROM media_items WHERE id=?1", [media.to_string()])
+                .map_err(storage)?;
+        }
     } else {
+        let [media] = media else {
+            return Err(Failure::Validation(messages::MEDIA_ABSENT.into()));
+        };
         let json: String = tx
             .query_row(
                 "SELECT payload FROM media_items WHERE id=?1",

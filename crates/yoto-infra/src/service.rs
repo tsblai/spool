@@ -79,6 +79,10 @@ pub enum Command {
         recipe: RecipeId,
         policy: ReferencePolicy,
     },
+    DeleteBook {
+        key: String,
+        media: Vec<MediaId>,
+    },
     DeleteMediaBatch {
         media: Vec<MediaId>,
         policy: ReferencePolicy,
@@ -1251,6 +1255,7 @@ impl Service {
             | Command::SetMediaChapters { .. }
             | Command::DeleteMedia { .. }
             | Command::DeleteRecipe { .. }
+            | Command::DeleteBook { .. }
             | Command::DeleteMediaBatch { .. }
             | Command::CollectGarbage
             | Command::ReleaseAsset(_)
@@ -2188,6 +2193,7 @@ impl Service {
             | Command::AddMedia { .. }
             | Command::DeleteMedia { .. }
             | Command::DeleteRecipe { .. }
+            | Command::DeleteBook { .. }
             | Command::DeleteMediaBatch { .. }
             | Command::CollectGarbage
             | Command::ReleaseAsset(_)
@@ -2283,6 +2289,7 @@ impl Service {
             | Command::DeletePlaylist(_)
             | Command::DeleteMedia { .. }
             | Command::DeleteRecipe { .. }
+            | Command::DeleteBook { .. }
             | Command::DeleteMediaBatch { .. }
             | Command::CollectGarbage
             | Command::ReleaseAsset(_)
@@ -2404,6 +2411,11 @@ impl Service {
                     )?;
                 }
                 self.db.save_playlist_cas(&p, base)?;
+                Ok(Reply::Updated)
+            }
+            Command::DeleteBook { key, media } => {
+                self.db.delete_book(&key, &media)?;
+                self.collect_garbage()?;
                 Ok(Reply::Updated)
             }
             Command::DeleteMediaBatch { media, policy } => {

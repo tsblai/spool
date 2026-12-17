@@ -49,7 +49,7 @@ pub(super) fn extend_asset_roots(c: &Connection, roots: &mut BTreeSet<AssetId>) 
 // Collect candidates before mutating any records in the deletion transaction.
 pub(super) fn related_jobs(
     c: &Connection,
-    media: MediaId,
+    media: &[MediaId],
     recipes: &BTreeSet<RecipeId>,
 ) -> Result<Vec<Job>> {
     let mut q = c
@@ -57,7 +57,8 @@ pub(super) fn related_jobs(
             "WITH cuts AS (SELECT value FROM json_each(?1))
         SELECT payload FROM jobs WHERE rowid IN (
             SELECT rowid FROM jobs INDEXED BY jobs_imported_media
-              WHERE json_extract(payload,'$.value.state.Completed.output.Imported.media')=?2
+              WHERE json_extract(payload,'$.value.state.Completed.output.Imported.media') IS NOT NULL
+                AND json_extract(payload,'$.value.state.Completed.output.Imported.media') IN (SELECT value FROM json_each(?2))
             UNION ALL
             SELECT rowid FROM jobs INDEXED BY jobs_encoding_recipe
               WHERE json_extract(payload,'$.value.request.Encode.recipe') IS NOT NULL
@@ -71,7 +72,7 @@ pub(super) fn related_jobs(
     q.query_map(
         params![
             serde_json::to_string(recipes).map_err(storage)?,
-            media.to_string()
+            serde_json::to_string(media).map_err(storage)?
         ],
         |r| r.get::<_, String>(0),
     )
