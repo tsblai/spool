@@ -1692,7 +1692,7 @@ msgstr ""
 
 #: src/ui/library.rs src/ui/library_playlist_picker.rs
 msgid "Ajouter à une playlist"
-msgstr "Add to a playlist"
+msgstr "Add to Playlist"
 
 #: src/ui/library_playlist_picker.rs
 msgid "Le compte a changé. Fermez cette fenêtre et recommencez."

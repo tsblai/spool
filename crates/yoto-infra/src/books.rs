@@ -44,7 +44,7 @@ impl Service {
                 ) == normalized
             }) {
                 return Err(Failure::Validation(
-                    "This book already exists. Choose Add to a book.".into(),
+                    "This book already exists. Choose Add to Book.".into(),
                 ));
             }
             BookAssignment {

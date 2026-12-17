@@ -499,7 +499,7 @@ pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl In
     }
     let owner = cx.entity().downgrade();
     let add = theme::pill(
-        Button::new("assign-book").label(label("Add to a book", "Ajouter à un livre")),
+        Button::new("assign-book").label(label("Add to Book", "Ajouter à un livre")),
         Look::OnDark,
         Height::Small,
         books.is_empty(),
@@ -527,7 +527,7 @@ pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl In
     });
     let create = theme::pill(
         Button::new("create-book")
-            .label(label("Create new book", "Créer un livre"))
+            .label(label("New Book", "Créer un livre"))
             .on_click(cx.listener(move |_, _, window, cx| {
                 let field = cx.new(|cx| {
                     InputState::new(window, cx).placeholder(label("Book title", "Titre du livre"))
@@ -540,7 +540,7 @@ pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl In
                     let ids = media.clone();
                     let save = theme::pill(
                         Button::new("save-new-book")
-                            .label(label("Create new book", "Créer un livre"))
+                            .label(label("New Book", "Créer un livre"))
                             .on_click(move |_, window, cx| {
                                 let title = input.read(cx).value().trim().to_owned();
                                 if let Err(error) = Rules::title(&title) {
@@ -566,7 +566,7 @@ pub(super) fn book_actions(view: &AppView, cx: &mut Context<AppView>) -> impl In
                         cx,
                     );
                     dialog
-                        .title(label("Create new book", "Créer un livre"))
+                        .title(label("New Book", "Créer un livre"))
                         .w(px(440.))
                         .child(
                             div()

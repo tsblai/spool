@@ -69,8 +69,8 @@ missing, it checks for filename prefixes like `2-10 Finale.flac` or `03 Song.mp3
 A missing disc defaults to disc one for numbered tracks. Titles break ties.
 Selecting tracks from a single album also uses this order for playlists.
 
-Open a book in **Library**, tick one or more files and choose **Add to a book**
-or **Create new book** above the list. The move replaces each file’s previous
+Open a book in **Library**, tick one or more files and choose **Add to Book**
+or **New Book** in the selection bar. The move replaces each file’s previous
 membership, including automatic podcast or album grouping. New books appear
 under `assets/Books/` when library encryption is off.
 
