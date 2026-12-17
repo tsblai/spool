@@ -211,6 +211,25 @@ After resolving conflicts or a build failure, rerun the command.
 
 Other users can run `git pull --ff-only && ./scripts/linux-install.sh`.
 
+## Import YouTube audio
+
+Open **Imports → YouTube** and paste a public video, Shorts, YouTube Music
+or playlist URL. **Import video** extracts one video even if the URL includes
+a playlist. **Import playlist** uses the playlist ID in the link and imports
+available tracks in order as a single library book.
+
+Install a recent `yt-dlp` on the desktop PATH or in `/usr/local/bin`.
+Spool uses FFmpeg and prefers M4A audio. It adds titles, artist or channel,
+album, track number, description, source link and available thumbnail artwork.
+The thumbnail also supplies the Yoto display icon. For playlists, the playlist
+owner is the album artist. Individual tracks retain their own artist tags.
+
+Spool runs yt-dlp without user configuration, browser cookies or plugins.
+Live streams and upcoming videos are skipped. When some tracks fail, import
+the same link again to retry them. Spool skips completed videos within that
+playlist. A separate single-video import is independent of the playlist.
+Some YouTube formats require a JavaScript runtime supported by yt-dlp.
+
 ## Import an Internet Archive folder
 
 In **Imports → Internet Archive**, paste an item identifier, an
@@ -350,7 +369,7 @@ folders and Yoto playlists. Imports follow the selected episode order,
 natural filename order or Yoto track order, even when a later download
 finishes first. Temporary downloads are discarded when you stop the import.
 
-Closing Spool during a podcast import, rescan, Internet Archive folder import
+Closing Spool during a podcast import, rescan, YouTube import, Internet Archive folder import
 or AudioVault import leaves the request in the current profile. Reopen the same
 profile to resume automatically. Spool checks the source again and reuses
 completed tracks. An unfinished download starts over. Keep AudioVault files

@@ -6,6 +6,7 @@ mod downloads;
 pub(crate) mod minuspod;
 pub(crate) mod pending;
 mod yoto;
+pub(crate) mod youtube;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::DateTime;
 use downloads::Downloads;

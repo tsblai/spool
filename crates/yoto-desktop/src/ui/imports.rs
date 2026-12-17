@@ -6,6 +6,7 @@ use yoto_infra::service::ConflictChoice;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ImportTab {
     Podcast,
+    YouTube,
     Archive,
     Vault,
 }
@@ -85,7 +86,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
         .gap(px(18.))
         .child(theme::screen_header(
             tr!("Importer de l’audio"),
-            "Files, podcasts, Internet Archive and AudioVault",
+            "Files, podcasts, YouTube, Internet Archive and AudioVault",
         ))
         .child(drop_zone)
         .child(theme::meta(
@@ -100,6 +101,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
             div().flex().flex_wrap().gap(px(6.)).children(
                 [
                     (ImportTab::Podcast, "Podcast"),
+                    (ImportTab::YouTube, "YouTube"),
                     (ImportTab::Archive, "Internet Archive"),
                     (ImportTab::Vault, "AudioVault"),
                 ]
@@ -120,6 +122,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
         )
         .child(match view.import_tab {
             ImportTab::Podcast => view.podcast_panel(cx),
+            ImportTab::YouTube => view.youtube_panel(cx),
             ImportTab::Archive => view.archive_panel(cx),
             ImportTab::Vault => view.vault_panel(cx),
         })
@@ -993,6 +996,41 @@ impl AppView {
             .child(theme::small_field(Input::new(&self.vault_title)))
             .child(search)
     }
+    fn youtube_panel(&self, cx: &mut Context<Self>) -> Div {
+        let mut actions = div().flex().flex_wrap().gap(px(8.));
+        for (id, label, playlist) in [
+            ("yt-video", "Import video", false),
+            ("yt-playlist", "Import playlist", true),
+        ] {
+            let button = Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let raw = v.youtube_url.read(cx).value().to_string();
+                    match crate::podcast::youtube::source(&raw, playlist) {
+                        Ok(input) => v.start_import(Some(input), false, cx),
+                        Err(error) => v.warn(error.to_string(), cx),
+                    }
+                }));
+            actions = actions.child(theme::pill(
+                button,
+                if playlist {
+                    theme::Look::Outline
+                } else {
+                    theme::Look::Primary
+                },
+                theme::Height::Medium,
+                self.podcast_stop.is_some(),
+                cx,
+            ));
+        }
+        theme::inset()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(theme::heading("YouTube", 17.))
+            .child(theme::small_field(Input::new(&self.youtube_url)))
+            .child(actions)
+    }
     fn archive_panel(&self, cx: &mut Context<Self>) -> Div {
         use theme::{Height, Look};
         let help =
@@ -1193,6 +1231,7 @@ impl AppView {
         self.import_tab = match &pending {
             Pending::Podcast { .. } => ImportTab::Podcast,
             Pending::Collection(Source::Yoto(..)) => self.import_tab,
+            Pending::Collection(Source::YouTube { .. }) => ImportTab::YouTube,
             Pending::Collection(Source::Archive(_) | Source::RescanArchive { .. }) => {
                 ImportTab::Archive
             }

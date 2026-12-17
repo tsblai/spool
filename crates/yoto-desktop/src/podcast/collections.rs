@@ -10,6 +10,7 @@ use std::{
 pub enum Source {
     Yoto(yoto_domain::AccountId, yoto_domain::CardId),
     Archive(String),
+    YouTube { id: String, playlist: bool },
     RescanArchive { key: String, raw: String },
     Vault(String, Vec<PathBuf>),
 }
@@ -223,6 +224,9 @@ pub async fn run(
     };
     let mut archive_url = None;
     let (prefix, identity, mut title, mut tracks) = match source {
+        Source::YouTube { id, playlist } => {
+            return super::youtube::run(service, id, playlist, stop, progress).await;
+        }
         Source::Yoto(account, card) => {
             return super::yoto::run(service, account, card, stop, progress).await;
         }

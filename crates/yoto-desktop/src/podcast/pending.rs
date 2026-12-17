@@ -69,6 +69,10 @@ fn restart_and_stop_are_profile_scoped() -> Result<()> {
             strip_ads: true,
             rescan: Some("podcast:show".into()),
         },
+        Pending::Collection(Source::YouTube {
+            id: "PLexample".into(),
+            playlist: true,
+        }),
         Pending::Collection(Source::Archive("collection/audio".into())),
         Pending::Collection(Source::RescanArchive {
             key: "archive:4:show".into(),

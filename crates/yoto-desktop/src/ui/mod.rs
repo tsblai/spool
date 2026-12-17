@@ -48,6 +48,7 @@ pub struct AppView {
     pub job_offset: usize,
     pub receipt_card: Entity<InputState>,
     import_tab: imports::ImportTab,
+    youtube_url: Entity<InputState>,
     archive_url: Entity<InputState>,
     vault_title: Entity<InputState>,
     servers: servers::Panel,
@@ -239,6 +240,8 @@ impl AppView {
             radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
             import_tab: imports::ImportTab::Podcast,
+            youtube_url: cx
+                .new(|cx| InputState::new(window, cx).placeholder("YouTube video or playlist URL")),
             archive_url: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://archive.org/details/…")),
             vault_title: cx
