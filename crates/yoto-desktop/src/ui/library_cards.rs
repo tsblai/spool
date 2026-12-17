@@ -65,7 +65,12 @@ impl Card {
     }
 }
 impl AppView {
-    fn confirm_delete_book(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_delete_book(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.podcast_stop.is_some()
             && (self.rescan_book.as_deref() == Some(key) || self.rescan_book.is_none())
         {

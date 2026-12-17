@@ -294,7 +294,7 @@ pub fn render(view: &mut AppView, _window: &mut Window, cx: &mut Context<AppView
                 cx,
             )
             .into_any_element(),
-            library_menu(count > 0, cx).into_any_element(),
+            library_menu(count > 0, view.library_card.clone(), cx).into_any_element(),
         ],
     );
     div()
@@ -432,7 +432,11 @@ fn library_controls(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
 
 /// « Plus d’options » of the whole library: select every audio, free unused space, and
 /// export or import the library. Always shown, so an empty library can be imported.
-fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement + use<> {
+fn library_menu(
+    has_media: bool,
+    book: Option<String>,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement + use<> {
     use wording::library_transfer as text;
     let owner = cx.entity().downgrade();
     theme::round(
@@ -465,20 +469,32 @@ fn library_menu(has_media: bool, cx: &mut Context<AppView>) -> impl IntoElement 
                 )
                 .separator();
         }
-        menu.item(
-            PopupMenuItem::new(text::export_menu()).on_click(move |_, window, cx| {
-                let _ = export.update(cx, |v, cx| {
-                    v.open_transfer(transfer::Direction::Export, window, cx)
-                });
-            }),
-        )
-        .item(
-            PopupMenuItem::new(text::import_menu()).on_click(move |_, window, cx| {
-                let _ = import.update(cx, |v, cx| {
-                    v.open_transfer(transfer::Direction::Import, window, cx)
-                });
-            }),
-        )
+        menu = menu
+            .item(
+                PopupMenuItem::new(text::export_menu()).on_click(move |_, window, cx| {
+                    let _ = export.update(cx, |v, cx| {
+                        v.open_transfer(transfer::Direction::Export, window, cx)
+                    });
+                }),
+            )
+            .item(
+                PopupMenuItem::new(text::import_menu()).on_click(move |_, window, cx| {
+                    let _ = import.update(cx, |v, cx| {
+                        v.open_transfer(transfer::Direction::Import, window, cx)
+                    });
+                }),
+            );
+        if let Some(key) = book.clone() {
+            let view = owner.clone();
+            menu = menu
+                .separator()
+                .item(
+                    PopupMenuItem::new(tr!("Supprimer")).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |v, cx| v.confirm_delete_book(&key, window, cx));
+                    }),
+                );
+        }
+        menu
     })
 }
 
