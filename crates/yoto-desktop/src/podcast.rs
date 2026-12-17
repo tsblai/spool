@@ -1,5 +1,6 @@
 //! Import RSS enclosures through Spool's normal local media and playlist commands.
 pub(crate) mod audiobooks;
+pub(crate) mod card;
 pub(crate) mod collections;
 mod downloads;
 pub(crate) mod minuspod;

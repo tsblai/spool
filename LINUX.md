@@ -47,9 +47,20 @@ was interrupted, check **Imports** for reconciliation before uploading again.
 ## Library cards
 
 Drop files or folders anywhere in Spool. The scanner includes nested disc
-folders, ignores non-audio files and symbolic links, and queues each path
+folders, ignores unsupported files and symbolic links, and queues each path
 only once per drop. Folder contents enter the queue in natural filename order
 so track 2 precedes track 10. The active library’s managed assets are excluded.
+
+For a local Yoto export, choose **Add an audio file** and select `card.json`,
+or drop the folder. Keep the MP3, M4A, M4B or FLAC files and optional
+`cover.jpg`, `cover.jpeg` or `cover.png` beside the JSON. Spool matches files
+by their one-based numeric prefixes or by title for unnumbered files.
+It checks for missing or ambiguous matches before importing the book.
+
+The JSON supplies the book title, author, track titles and playback order.
+Spool copies the audio without re-encoding and writes descriptive tags and
+artwork to the library copies. It ignores ownership data and remote links.
+Repeat the import after an interruption to skip previously imported tracks.
 
 Spool uses the embedded track title when available and falls back to the
 filename for untagged local files. Podcast episodes use their RSS titles.

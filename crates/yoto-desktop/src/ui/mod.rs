@@ -951,7 +951,7 @@ impl AppView {
         }
         if audio.is_empty() {
             self.report_error(
-                Failure::Validation("Drop audio files, TXT or EPUB books.".into()),
+                Failure::Validation("Drop audio files, card.json, TXT or EPUB books.".into()),
                 cx,
             );
             return;
@@ -959,7 +959,7 @@ impl AppView {
         self.navigate(Route::Imports, cx);
         let mut files = vec![];
         for path in audio {
-            if crate::podcast::audiobooks::is_book(&path) {
+            if crate::podcast::audiobooks::is_book(&path) || crate::podcast::card::is_card(&path) {
                 self.queue_audiobook(path, false, cx);
             } else {
                 files.push(ImportSelection::LocalFile { path });
@@ -990,12 +990,20 @@ impl AppView {
             },
         );
         let (tx, mut rx) = tokio::sync::watch::channel(String::new());
-        let task = self.runtime.spawn(crate::podcast::audiobooks::run(
-            self.service.clone(),
-            path.clone(),
-            resume,
-            tx,
-        ));
+        let task = if crate::podcast::card::is_card(&path) {
+            self.runtime.spawn(crate::podcast::card::run(
+                self.service.clone(),
+                path.clone(),
+                tx,
+            ))
+        } else {
+            self.runtime.spawn(crate::podcast::audiobooks::run(
+                self.service.clone(),
+                path.clone(),
+                resume,
+                tx,
+            ))
+        };
         cx.spawn(async move |weak, cx| {
             while rx.changed().await.is_ok() {
                 let status = rx.borrow_and_update().clone();
@@ -1032,10 +1040,10 @@ impl AppView {
     pub fn add_files(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             let mut types = AUDIO_EXTENSIONS.to_vec();
-            types.extend(["txt", "epub"]);
+            types.extend(["txt", "epub", "json"]);
             let files = rfd::AsyncFileDialog::new()
                 .set_title("Add audio or books")
-                .add_filter("Audio, TXT and EPUB", &types)
+                .add_filter("Audio, card.json, TXT and EPUB", &types)
                 .pick_files()
                 .await;
             if let Some(files) = files {
@@ -1400,13 +1408,25 @@ fn expand_drop(
 fn partition_imports(
     paths: &[std::path::PathBuf],
 ) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
-    paths.iter().cloned().partition(|path| {
-        crate::podcast::audiobooks::is_book(path)
-            || path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-    })
+    let cards: std::collections::HashSet<_> = paths
+        .iter()
+        .filter(|p| crate::podcast::card::is_card(p))
+        .filter_map(|p| p.parent())
+        .collect();
+    paths
+        .iter()
+        .filter(|p| {
+            crate::podcast::card::is_card(p) || !p.parent().is_some_and(|d| cards.contains(d))
+        })
+        .cloned()
+        .partition(|path| {
+            crate::podcast::card::is_card(path)
+                || crate::podcast::audiobooks::is_book(path)
+                || path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        })
 }
 /// Audio formats accepted by the file picker and by drag-and-drop.
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
@@ -2156,6 +2176,19 @@ fn remote_sync_message(snapshot: &Snapshot, collection: RemoteCollection) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[core::prelude::v1::test]
+    fn dropped_files_card_folders_import_once() {
+        let paths = [
+            "one/card.json",
+            "one/01. Intro.mp3",
+            "one/cover.jpg",
+            "two/music.mp3",
+        ]
+        .map(std::path::PathBuf::from);
+        let (files, ignored) = partition_imports(&paths);
+        assert_eq!(files, [paths[0].clone(), paths[3].clone()]);
+        assert!(ignored.is_empty());
+    }
     #[core::prelude::v1::test]
     fn dropped_files_keep_audio_whatever_the_case() {
         let paths: Vec<std::path::PathBuf> = [

@@ -64,7 +64,7 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
                                     .text_color(theme::c(theme::PEACH.icon)),
                             ),
                     )
-                    .child(theme::heading("Add audio, TXT or EPUB", 17.))
+                    .child(theme::heading("Add audio, card.json, TXT or EPUB", 17.))
                     .child(
                         theme::meta(tr!("ou déposez des fichiers ou dossiers ici"))
                             .text_size(px(14.)),
