@@ -229,6 +229,14 @@ results in your browser. Paste the selected link back into Spool. Radio
 Browser opens the station search in **Radio** with your query filled in.
 AudioVault uses the saved download workflow below.
 
+## Nextcloud audiobooks
+
+In **Settings → Server services**, attach the HTTPS share link for a Nextcloud folder and its share password. Use a read-only folder link with one directory per book. Spool lists audio inside each directory, including disc subfolders. It ignores non-audio files and loose files at the root. **Disconnect** forgets the local connection and keeps your books. To revoke access, remove the link in Nextcloud.
+
+Open **Imports** to load the cards below the existing import tools. **Files** shows track names and formats. **Download** adds a book to the local library. Up to three tracks transfer concurrently, with numeric filename ordering and existing disc and track tags used for library sorting. Spool sets Album on the local copies only. **Refresh** discovers new folders and files. **Resume** skips files already imported from that share at the same path. Changes to a file in place are not detected.
+
+The share URL and password are stored in a private (0600) file under the user configuration directory at `spool/nextcloud.json`. The pending import contains only a book identifier. A tailnet-only share requires Tailscale connectivity.
+
 ## Import LibriVox books
 
 Paste a LibriVox book page or its RSS link into **Imports** and choose

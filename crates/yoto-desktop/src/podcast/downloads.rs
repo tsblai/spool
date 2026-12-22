@@ -11,6 +11,7 @@ pub(super) struct Downloads {
     running: VecDeque<(Url, JoinHandle<Result<TempDir>>)>,
     stop: Arc<AtomicBool>,
     limit: u64,
+    cloud: Option<Arc<nextcloud::Dav>>,
 }
 
 impl Downloads {
@@ -20,16 +21,26 @@ impl Downloads {
             running: VecDeque::new(),
             stop,
             limit,
+            cloud: None,
         }
     }
 
+    pub(super) fn with_cloud(mut self, api: Arc<nextcloud::Dav>) -> Self {
+        self.cloud = Some(api);
+        self
+    }
     pub(super) async fn take(&mut self, expected: &Url) -> Result<TempDir> {
         ensure!(!self.stop.load(Ordering::Relaxed), "Stopped");
         while self.running.len() < WINDOW {
             let Some(url) = self.pending.pop_front() else {
                 break;
             };
-            let work = fetch(url.clone(), self.stop.clone(), self.limit);
+            let work = fetch(
+                url.clone(),
+                self.stop.clone(),
+                self.limit,
+                self.cloud.clone(),
+            );
             #[cfg(test)]
             let work = {
                 let fixture = FIXTURES.try_with(|map| {
@@ -61,7 +72,12 @@ impl Drop for Downloads {
         }
     }
 }
-async fn fetch(url: Url, stop: Arc<AtomicBool>, limit: u64) -> Result<TempDir> {
+async fn fetch(
+    url: Url,
+    stop: Arc<AtomicBool>,
+    limit: u64,
+    cloud: Option<Arc<nextcloud::Dav>>,
+) -> Result<TempDir> {
     ensure!(!stop.load(Ordering::Relaxed), "Stopped");
     let dir = tempfile::tempdir()?;
     // Keep the prefetch slot and truncate any partial response on retry.
@@ -69,7 +85,14 @@ async fn fetch(url: Url, stop: Arc<AtomicBool>, limit: u64) -> Result<TempDir> {
     loop {
         ensure!(!stop.load(Ordering::Relaxed), "Stopped");
         let file = tokio::fs::File::create(dir.path().join("source")).await?;
-        match download(url.clone(), file, limit, &stop).await {
+        let transfer = async {
+            if let Some(api) = &cloud {
+                write_response(api.get(&url).await?, file, limit, &stop).await
+            } else {
+                download(url.clone(), file, limit, &stop).await
+            }
+        };
+        match transfer.await {
             Ok(_) => return Ok(dir),
             Err(e)
                 if retries < 2

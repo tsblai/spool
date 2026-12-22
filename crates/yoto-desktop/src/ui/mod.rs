@@ -1,6 +1,7 @@
 mod account;
 mod autosave;
 mod chapters;
+mod cloud;
 mod device;
 mod editor;
 mod group;
@@ -49,6 +50,7 @@ pub struct AppView {
     pub receipt_card: Entity<InputState>,
     web_input: Entity<InputState>,
     servers: servers::Panel,
+    cloud: cloud::Panel,
     audiobooks: BTreeMap<std::path::PathBuf, String>,
     active_audiobooks: std::collections::BTreeSet<std::path::PathBuf>,
     radio: radio::Panel,
@@ -121,6 +123,9 @@ impl AppView {
         if route == Route::Account && self.route != route && crate::podcast::minuspod::configured()
         {
             self.server_action(servers::Action::Refresh, cx);
+        }
+        if route == Route::Imports && self.route != route {
+            self.refresh_cloud(cx);
         }
         if route == Route::Radio && self.route != route && !self.radio.loaded {
             self.refresh_radio(cx);
@@ -244,6 +249,7 @@ impl AppView {
             audiobooks: BTreeMap::new(),
             active_audiobooks: Default::default(),
             servers: servers::Panel::new(window, cx),
+            cloud: cloud::Panel::new(window, cx),
             radio: radio::Panel::new(window, cx),
             podcast_strip_ads: false,
             strip_notices: true,

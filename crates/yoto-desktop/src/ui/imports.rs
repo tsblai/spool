@@ -112,7 +112,8 @@ pub fn render(view: &mut AppView, _: &mut Window, cx: &mut Context<AppView>) -> 
         .children(
             (!view.podcast_status.is_empty()).then(|| theme::note(view.podcast_status.clone())),
         )
-        .child(view.podcast_lists(cx));
+        .child(view.podcast_lists(cx))
+        .child(cloud::cards(view, cx));
     div()
         .size_full()
         .flex()
@@ -1007,7 +1008,7 @@ impl AppView {
             cx,
         );
     }
-    fn begin_import(&mut self, request: Option<Pending>, cx: &mut Context<Self>) {
+    pub(super) fn begin_import(&mut self, request: Option<Pending>, cx: &mut Context<Self>) {
         use crate::podcast::collections::Source;
         if self.podcast_stop.is_some() {
             return;

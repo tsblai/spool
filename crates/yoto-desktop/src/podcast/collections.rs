@@ -10,6 +10,7 @@ use std::{
 pub enum Source {
     Yoto(yoto_domain::AccountId, yoto_domain::CardId),
     Archive(String),
+    Nextcloud(String),
     LibriVox { url: String, strip: bool },
     YouTube { id: String, playlist: bool },
     RescanArchive { key: String, raw: String },
@@ -26,7 +27,7 @@ struct Track {
     input: Input,
 }
 
-fn audio(name: &str) -> bool {
+pub(super) fn audio(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         crate::ui::AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
     })
@@ -39,7 +40,7 @@ pub(crate) fn clean(s: &str) -> String {
         .take(Rules::TITLE_MAX)
         .collect()
 }
-fn stem(s: &str) -> String {
+pub(super) fn stem(s: &str) -> String {
     clean(
         Path::new(s)
             .file_stem()
@@ -225,6 +226,7 @@ pub async fn run(
     };
     let mut archive_url = None;
     let (prefix, identity, mut title, mut tracks) = match source {
+        Source::Nextcloud(id) => return super::nextcloud::run(service, id, stop, progress).await,
         Source::LibriVox { url, strip } => {
             return super::librivox::run(service, url, strip, stop, progress).await;
         }

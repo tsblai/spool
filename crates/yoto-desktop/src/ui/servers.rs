@@ -179,6 +179,7 @@ pub(super) fn render(view: &AppView, cx: &mut Context<AppView>) -> Div {
     }
     let mut card = theme::card()
         .child(theme::heading("Server services", 19.))
+        .child(cloud::settings(view, cx))
         .child(theme::meta(
             "Audiobook job server · tts-audiobook-tool + Reader",
         ))

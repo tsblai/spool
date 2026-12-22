@@ -18,7 +18,7 @@ struct Connection {
     token: String,
 }
 
-fn config() -> Result<PathBuf> {
+pub(super) fn config() -> Result<PathBuf> {
     Ok(std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -26,7 +26,7 @@ fn config() -> Result<PathBuf> {
         .context("Missing home directory")?
         .join("spool/audiobooks.json"))
 }
-fn store(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(super) fn store(path: &Path, value: &impl Serialize) -> Result<()> {
     let dir = path.parent().context("Invalid configuration path")?;
     std::fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
